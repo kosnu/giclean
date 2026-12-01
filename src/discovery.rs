@@ -107,15 +107,11 @@ pub fn parse(args: &[OsString]) -> Result<DiscoveryOptions, String> {
     Ok(options)
 }
 
-fn git_path(path: &Path, argument: &str) -> Result<Vec<u8>, String> {
+fn rev_parse(path: &Path, arguments: &[&str]) -> Result<Vec<u8>, String> {
     let output = crate::git::command()
         .current_dir(path)
-        .args([
-            "--no-lazy-fetch",
-            "rev-parse",
-            "--path-format=absolute",
-            argument,
-        ])
+        .args(["--no-lazy-fetch", "rev-parse", "--path-format=absolute"])
+        .args(arguments)
         // Discovery must inspect this path, not an inherited repository override.
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
@@ -126,7 +122,8 @@ fn git_path(path: &Path, argument: &str) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("cannot run git rev-parse: {e}"))?;
     if !output.status.success() {
         return Err(format!(
-            "git rev-parse {argument} failed ({})",
+            "git rev-parse {} failed ({})",
+            arguments.join(" "),
             output.status
         ));
     }
@@ -137,30 +134,62 @@ fn git_path(path: &Path, argument: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn path_from_bytes(bytes: Vec<u8>) -> Result<PathBuf, String> {
+fn path_from_bytes(bytes: &[u8]) -> Result<PathBuf, String> {
     #[cfg(unix)]
     {
-        use std::os::unix::ffi::OsStringExt;
-        Ok(OsString::from_vec(bytes).into())
+        use std::os::unix::ffi::OsStrExt;
+        Ok(std::ffi::OsStr::from_bytes(bytes).into())
     }
     #[cfg(not(unix))]
     {
-        String::from_utf8(bytes)
+        std::str::from_utf8(bytes)
             .map(PathBuf::from)
             .map_err(|_| "Git path is not valid UTF-8".into())
     }
 }
 
-fn inspect(path: &Path) -> Result<Option<Repository>, String> {
-    let common_git_dir = path_from_bytes(git_path(path, "--git-common-dir")?)?
-        .canonicalize()
-        .map_err(|e| format!("cannot resolve common Git directory: {e}"))?;
-    let bare = match git_path(path, "--is-bare-repository")?.as_slice() {
+fn repo_fields(path: &Path, options: &[&str]) -> Result<Vec<Vec<u8>>, String> {
+    let output = rev_parse(path, options)?;
+    let fields: Vec<_> = output.split(|b| *b == b'\n').map(<[u8]>::to_vec).collect();
+    match fields.len().cmp(&options.len()) {
+        std::cmp::Ordering::Equal => Ok(fields),
+        // A Git path can contain literal newlines. Read each field separately
+        // so its path bytes are preserved, including any trailing newline.
+        std::cmp::Ordering::Greater => options.iter().map(|opt| rev_parse(path, &[opt])).collect(),
+        std::cmp::Ordering::Less => Err("invalid git rev-parse output".into()),
+    }
+}
+
+fn inspect(path: &Path, worktree_marker: bool) -> Result<Option<Repository>, String> {
+    const FIELDS: [&str; 4] = [
+        "--is-bare-repository",
+        "--git-common-dir",
+        "--absolute-git-dir",
+        "--show-toplevel",
+    ];
+    let with_top = worktree_marker.then(|| repo_fields(path, &FIELDS));
+    let directory_fields;
+    let fields = match &with_top {
+        Some(Ok(fields)) => fields,
+        // A .git marker can also point at a bare repository, for which
+        // --show-toplevel fails. Identify metadata before requiring a worktree.
+        _ => {
+            directory_fields = repo_fields(path, &FIELDS[..3])?;
+            &directory_fields
+        }
+    };
+    let [bare, common, directory, top @ ..] = fields.as_slice() else {
+        return Err("invalid git rev-parse output".into());
+    };
+    let bare = match bare.as_slice() {
         b"true" => true,
         b"false" => false,
         _ => return Err("invalid bare repository response".into()),
     };
-    let git_dir = path_from_bytes(git_path(path, "--absolute-git-dir")?)?
+    let common_git_dir = path_from_bytes(common)?
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve common Git directory: {e}"))?;
+    let git_dir = path_from_bytes(directory)?
         .canonicalize()
         .map_err(|e| format!("cannot resolve Git directory: {e}"))?;
     if !bare && git_dir == path {
@@ -169,10 +198,16 @@ fn inspect(path: &Path) -> Result<Option<Repository>, String> {
         return Ok(None);
     }
     if !bare {
-        let top = path_from_bytes(git_path(path, "--show-toplevel")?)?
+        let top = match (&with_top, top) {
+            (Some(Err(error)), _) => return Err(error.clone()),
+            (_, [top]) => path_from_bytes(top)?,
+            _ => path_from_bytes(&rev_parse(path, &["--show-toplevel"])?)?,
+        };
+        if top
             .canonicalize()
-            .map_err(|e| format!("cannot resolve worktree root: {e}"))?;
-        if top != path {
+            .map_err(|e| format!("cannot resolve worktree root: {e}"))?
+            != path
+        {
             return Err("Git repository root does not match discovered path".into());
         }
     }
@@ -249,7 +284,7 @@ pub fn discover(options: &DiscoveryOptions) -> Discovery {
                 && path.join("objects").is_dir()
                 && path.join("refs").is_dir();
             if git_marker || bare_marker {
-                match inspect(&path) {
+                match inspect(&path, git_marker) {
                     Ok(None) => return Ok(()),
                     Ok(Some(repo)) => {
                         let is_bare = repo.bare;

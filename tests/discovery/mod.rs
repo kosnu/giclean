@@ -42,6 +42,61 @@ fn lists_normal_bare_and_nested_without_parent_false_positives() {
 }
 
 #[test]
+fn ordinary_discovery_uses_one_git_query_and_batch_rechecks_identity() {
+    let repo = Repo::new();
+    for (args, expected_queries) in [(vec!["repos"], 1), (vec!["batch", "br", "--dry-run"], 2)] {
+        let trace = repo.root.join(args[0].to_owned() + ".trace");
+        checked(
+            repo.cli()
+                .current_dir(&repo.root)
+                .args(args)
+                .args(["--max-depth", "0"])
+                .arg(&repo.work)
+                .env("GIT_TRACE", &trace),
+        );
+        let trace = fs::read_to_string(trace).unwrap();
+        let queries: Vec<_> = trace
+            .lines()
+            .filter(|line| line.contains("built-in: git rev-parse --path-format=absolute"))
+            .collect();
+        assert_eq!(queries.len(), expected_queries, "{trace}");
+        assert!(queries.iter().all(|line| line.contains("--git-common-dir")));
+    }
+}
+
+#[test]
+fn gitfile_pointing_to_a_bare_repository_needs_no_worktree_root() {
+    let repo = Repo::new();
+    let path = repo.root.join("bare-link");
+    fs::create_dir(&path).unwrap();
+    fs::write(
+        path.join(".git"),
+        format!("gitdir: {}\n", repo.origin.display()),
+    )
+    .unwrap();
+    let output = checked(repo.cli().arg("repos").arg(&path));
+    assert_eq!(rows(&output), vec![row("bare", &path)]);
+}
+
+#[test]
+fn configured_worktree_root_must_match_the_discovered_directory() {
+    let repo = Repo::new();
+    let other = repo.root.join("other");
+    fs::create_dir(&other).unwrap();
+    for root in [&repo.root, &other] {
+        checked(
+            repo.git_command()
+                .args(["config", "core.worktree"])
+                .arg(root),
+        );
+        let output = repo.cli().arg("repos").arg(&repo.work).output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert!(text(&output.stderr).contains("root does not match"));
+    }
+}
+
+#[test]
 fn depth_excludes_defaults_and_overlapping_roots() {
     let repo = Repo::new();
     let nested = repo.work.join("group").join("nested");
