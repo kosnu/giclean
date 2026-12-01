@@ -801,7 +801,7 @@ fn latest_remote_head(progress: &Progress) -> Result<RemoteHead, String> {
 }
 
 struct BranchInspection {
-    candidates: BTreeMap<String, Branch>,
+    candidates: Vec<Branch>,
 }
 
 fn inspect_branches(
@@ -818,7 +818,7 @@ fn inspect_branches(
         .collect();
     if initial.is_empty() {
         return Ok(BranchInspection {
-            candidates: BTreeMap::new(),
+            candidates: Vec::new(),
         });
     }
     let remote = latest_remote_head(progress)?;
@@ -836,7 +836,7 @@ fn inspect_branches(
             merged.insert(name.clone(), branch.clone());
         }
     }
-    let mut candidates = BTreeMap::new();
+    let mut candidates = Vec::new();
     for (name, branch) in &initial {
         let reason = if name == &remote.branch {
             ReasonCode::DefaultBranch
@@ -855,7 +855,7 @@ fn inspect_branches(
         };
         let decision = branch.decision(reason);
         if decision.is_deletable() {
-            candidates.insert(name.clone(), merged[name].clone());
+            candidates.push(merged[name].clone());
         }
         report.record(decision);
     }
@@ -885,8 +885,7 @@ fn execute_branches(
     let inspection = inspect_branches(&progress, report)?;
     let mut candidates = inspection.candidates;
     if let Some(selected) = selected {
-        candidates
-            .retain(|_, branch| selected.contains(&branch.decision(ReasonCode::Merged).target));
+        candidates.retain(|branch| selected.contains(&branch.decision(ReasonCode::Merged).target));
     }
     if candidates.is_empty() {
         progress.finish();
@@ -898,68 +897,80 @@ fn execute_branches(
         "Deleting branches..."
     });
     let mut results = Vec::new();
+    let success = bulk::batches(&candidates).try_fold(true, |success, batch| {
+        execute_branch_batch(batch, dry_run, &progress, out, report, &mut results)
+            .map(|batch_ok| success && batch_ok)
+    });
+    progress.finish();
+    // A later guard or recheck may fail after earlier branches were deleted.
+    for result in results {
+        writeln!(out, "{result}").map_err(|e| e.to_string())?;
+    }
+    Ok(if success? {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+fn execute_branch_batch(
+    batch: &[Branch],
+    dry_run: bool,
+    progress: &Progress,
+    out: &mut impl Write,
+    report: &mut RunReport,
+    results: &mut Vec<String>,
+) -> Result<bool, String> {
     let mut failed = false;
     let batch_failure = if dry_run {
         None
     } else {
-        match bulk::delete(&candidates, &progress)? {
+        match bulk::delete(batch, progress)? {
             bulk::Outcome::Deleted => {
-                progress.finish();
-                for branch in candidates.values() {
+                for branch in batch {
                     record_outcome(
                         &mut report.results,
                         &branch.decision(ReasonCode::Merged).target,
                         Outcome::Deleted,
                     );
+                    results.push(render::deleted(&branch.name));
                 }
-                for name in candidates.keys() {
-                    writeln!(out, "{}", render::deleted(name)).map_err(|e| e.to_string())?;
-                }
-                return Ok(ExitCode::SUCCESS);
+                return Ok(true);
             }
             bulk::Outcome::Retry(output) => Some(output),
             bulk::Outcome::Individual => None,
         }
     };
-    for (name, branch) in candidates {
+    for branch in batch {
+        let name = &branch.name;
         let decision = report
             .decisions
             .iter_mut()
-            .find(|d| matches!(&d.target, Target::Branch { name: n, .. } if n == &name))
+            .find(|d| matches!(&d.target, Target::Branch { name: n, .. } if n == name))
             .expect("candidate has a decision");
         // Recheck each branch immediately before acting, including changes made after
         // the remote query. Git also refuses to delete branches checked out in worktrees.
-        let latest = match branch_snapshot(None, Some(&name), &progress) {
-            Ok(latest) => latest,
-            Err(error) => {
-                decision.inspection_failed(error.clone());
-                if !dry_run {
-                    progress.suspend();
-                    for result in &results {
-                        writeln!(out, "{result}").map_err(|e| e.to_string())?;
-                    }
-                }
-                return Err(error);
-            }
-        };
+        let latest = branch_snapshot(None, Some(name), progress).inspect_err(|error| {
+            decision.inspection_failed(error.clone());
+        })?;
         // A failed batch may have removed refs before branch-config cleanup
         // failed. Preserve those failure rows instead of silently losing them.
-        if !latest.contains_key(&name) {
+        if !latest.contains_key(name) {
             decision.revise(ReasonCode::TargetMissing);
             record_outcome(&mut report.results, &decision.target, Outcome::Skipped);
             if let Some(output) = &batch_failure {
                 failed = true;
-                let detail = deletion_reason(&name, output);
+                let detail = deletion_reason(name, output);
                 record_outcome(
                     &mut report.results,
                     &decision.target,
                     Outcome::Failed(detail.clone()),
                 );
-                results.push(render::failed(&name, detail));
+                results.push(render::failed(name, detail));
             }
             continue;
         }
-        let current = &latest[&name];
+        let current = &latest[name];
         if let Some(reason) = current.protection() {
             decision.revise(reason);
             record_outcome(&mut report.results, &decision.target, Outcome::Skipped);
@@ -974,27 +985,27 @@ fn execute_branches(
         if dry_run {
             progress.suspend();
             record_outcome(&mut report.results, &decision.target, Outcome::Candidate);
-            writeln!(out, "{}", render::candidate(&name)).map_err(|e| e.to_string())?;
+            writeln!(out, "{}", render::candidate(name)).map_err(|e| e.to_string())?;
         } else {
             // Capture diagnostics for the result row instead of interrupting the spinner.
             // Git's English diagnostics also keep failure reasons independent of locale.
-            let deletion = git(&["branch", "-D", "--quiet", "--", &name])
+            let deletion = git(&["branch", "-D", "--quiet", "--", name])
                 .stderr(Stdio::piped())
                 .output();
             match deletion {
                 Ok(output) if output.status.success() => {
                     record_outcome(&mut report.results, &decision.target, Outcome::Deleted);
-                    results.push(render::deleted(&name));
+                    results.push(render::deleted(name));
                 }
                 Ok(output) => {
                     failed = true;
-                    let detail = deletion_reason(&name, &output);
+                    let detail = deletion_reason(name, &output);
                     record_outcome(
                         &mut report.results,
                         &decision.target,
                         Outcome::Failed(detail.clone()),
                     );
-                    results.push(render::failed(&name, detail));
+                    results.push(render::failed(name, detail));
                 }
                 Err(error) => {
                     failed = true;
@@ -1004,20 +1015,12 @@ fn execute_branches(
                         &decision.target,
                         Outcome::Failed(detail.clone()),
                     );
-                    results.push(render::failed(&name, detail));
+                    results.push(render::failed(name, detail));
                 }
             }
         }
     }
-    progress.finish();
-    for result in &results {
-        writeln!(out, "{result}").map_err(|e| e.to_string())?;
-    }
-    Ok(if failed {
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
-    })
+    Ok(!failed)
 }
 
 fn deletion_reason(name: &str, output: &Output) -> String {

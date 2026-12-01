@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime};
@@ -95,7 +96,7 @@ fn run(args: &[OsString]) -> Result<(), String> {
     }
     let age = age.ok_or(HELP)?;
     let execute = execute.ok_or(HELP)?;
-    let initial = inspect(age, skip_retained)?;
+    let initial = inspect(age, skip_retained, execute)?;
     for (name, reason) in &initial.retained {
         eprintln!(
             "Retained registration {name}: {}",
@@ -117,7 +118,7 @@ fn run(args: &[OsString]) -> Result<(), String> {
     }
     // Re-read *all* registrations and their contents, refs and Git's own prune
     // preview, not just the selected entries, immediately before execution.
-    let current = inspect(age, skip_retained)?;
+    let current = inspect(age, skip_retained, true)?;
     if initial != current {
         return Err("repository changed during verification; nothing pruned".into());
     }
@@ -215,7 +216,7 @@ fn selective_prune(initial: &Snapshot, age: Duration) -> Result<(), String> {
                 return Err("registration or working directory changed before isolation".into());
             }
             let mut files = vec![];
-            collect(&target.admin, name, &mut files)?;
+            collect(&target.admin, name, &mut files, true)?;
             if files != registration_files(initial, name) {
                 return Err("registration changed before isolation".into());
             }
@@ -261,7 +262,7 @@ fn selective_prune(initial: &Snapshot, age: Duration) -> Result<(), String> {
 
 fn verify_remaining(initial: &Snapshot, age: Duration) -> Result<(), String> {
     verify_parents(initial)?;
-    let current = inspect(age, true)?;
+    let current = inspect(age, true, true)?;
     let expected_files: Vec<_> = initial
         .files
         .iter()
@@ -325,7 +326,7 @@ fn verify_isolated(
         return Err("isolated registration identity or working directory changed".into());
     }
     let mut files = vec![];
-    collect(&isolated, name, &mut files)?;
+    collect(&isolated, name, &mut files, true)?;
     if files != registration_files(snapshot, name) {
         return Err("isolated registration changed; recovery metadata preserved".into());
     }
@@ -347,7 +348,7 @@ struct Snapshot {
     preview: String,
 }
 
-fn inspect(age: Duration, skip_retained: bool) -> Result<Snapshot, String> {
+fn inspect(age: Duration, skip_retained: bool, keep_contents: bool) -> Result<Snapshot, String> {
     let common = git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
     if git(&["rev-parse", "--is-shallow-repository"])?.trim() != "false"
         || Path::new(common.trim()).join("info/grafts").exists()
@@ -459,7 +460,7 @@ fn inspect(age: Duration, skip_retained: bool) -> Result<Snapshot, String> {
             }
         }
         let start = result.files.len();
-        collect(&path, &name, &mut result.files)?;
+        collect(&path, &name, &mut result.files, keep_contents)?;
         if !is_stale {
             continue;
         }
@@ -560,6 +561,7 @@ fn collect(
     path: &Path,
     label: &str,
     files: &mut Vec<(String, Vec<u8>, SystemTime)>,
+    keep_contents: bool,
 ) -> Result<(), String> {
     let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     let modified = meta.modified().map_err(|e| e.to_string())?;
@@ -575,14 +577,24 @@ fn collect(
                 .file_name()
                 .into_string()
                 .map_err(|_| "non-UTF-8 metadata")?;
-            collect(&entry.path(), &format!("{label}/{name}"), files)?;
+            collect(
+                &entry.path(),
+                &format!("{label}/{name}"),
+                files,
+                keep_contents,
+            )?;
         }
     } else if meta.is_file() {
-        files.push((
-            label.into(),
-            fs::read(path).map_err(|e| e.to_string())?,
-            modified,
-        ));
+        let contents = if keep_contents {
+            fs::read(path).map_err(|e| e.to_string())?
+        } else {
+            // Preview still verifies readability through EOF. Only execution
+            // compares these bytes with a later snapshot.
+            let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
+            io::copy(&mut file, &mut io::sink()).map_err(|e| e.to_string())?;
+            Vec::new()
+        };
+        files.push((label.into(), contents, modified));
     } else {
         return Err("symlink or special metadata; retained".into());
     }
@@ -838,4 +850,24 @@ fn registration_git(path: &Path, args: &[&str]) -> Result<String, String> {
         return Err(String::from_utf8_lossy(&output.stderr).trim().into());
     }
     String::from_utf8(output.stdout).map_err(|_| "non-UTF-8 registration output; retained".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_keeps_the_file_timestamp_without_its_contents() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let mut preview = Vec::new();
+        let mut execution = Vec::new();
+        collect(&path, "file", &mut preview, false).unwrap();
+        collect(&path, "file", &mut execution, true).unwrap();
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+        assert_eq!(preview, [("file".into(), vec![], modified)]);
+        assert_eq!(
+            execution,
+            [("file".into(), fs::read(path).unwrap(), modified)]
+        );
+    }
 }

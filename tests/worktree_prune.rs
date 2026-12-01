@@ -130,6 +130,29 @@ fn live_and_locked_registrations_survive() {
     assert!(r.exists("locked"));
     assert!(!r.exists("stale"));
 }
+#[cfg(unix)]
+#[test]
+fn dry_run_rejects_unreadable_metadata_even_for_a_live_registration() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let r = Repo::new();
+    r.git(&["worktree", "add", "--detach", "live"]);
+    let index = r.0.join(".git/worktrees/live/index");
+    fs::set_permissions(&index, fs::Permissions::from_mode(0o000)).unwrap();
+    if File::open(&index).is_ok() {
+        return; // A privileged test runner can still read the file.
+    }
+    for options in [
+        vec!["-d", "1", "--dry-run"],
+        vec!["-d", "1", "--dry-run", "--skip-retained"],
+    ] {
+        let output = r.run(&options);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(r.exists("live"));
+    }
+}
+
 #[test]
 fn mode_and_age_are_required() {
     let r = Repo::new();
