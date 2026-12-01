@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::process::{ExitCode, Output};
 
 use crate::{Branch, Progress};
@@ -9,9 +8,31 @@ pub enum Outcome {
     Retry(Output),
 }
 
+pub fn batches(mut branches: &[Branch]) -> impl Iterator<Item = &[Branch]> {
+    std::iter::from_fn(move || {
+        if branches.is_empty() {
+            return None;
+        }
+        let mut bytes = 0;
+        let mut count = 0;
+        for branch in branches.iter().take(128) {
+            bytes += branch.name.len() + 1;
+            if count > 0 && bytes > 16 * 1024 {
+                break;
+            }
+            count += 1;
+        }
+        // A single oversized name takes the individually rechecked path.
+        let (batch, remaining) = branches.split_at(count);
+        branches = remaining;
+        Some(batch)
+    })
+}
+
 #[cfg(unix)]
 mod unix {
     use super::*;
+    use std::collections::BTreeMap;
     use std::env;
     use std::ffi::OsString;
     use std::fs::{self, DirBuilder};
@@ -78,15 +99,8 @@ mod unix {
             })
     }
 
-    pub fn delete(
-        branches: &BTreeMap<String, Branch>,
-        progress: &Progress,
-    ) -> Result<Outcome, String> {
-        // Keep argv and hook input bounded. Larger sets use the existing path.
-        if branches.len() < 2
-            || branches.len() > 128
-            || branches.keys().map(|name| name.len() + 1).sum::<usize>() > 16 * 1024
-        {
+    pub fn delete(branches: &[Branch], progress: &Progress) -> Result<Outcome, String> {
+        if branches.len() < 2 {
             return Ok(Outcome::Individual);
         }
         let original = crate::git_text(
@@ -118,7 +132,7 @@ mod unix {
         };
         let expected: String = branches
             .iter()
-            .map(|(name, branch)| format!("refs/heads/{name}\t{}\n", branch.oid))
+            .map(|branch| format!("refs/heads/{}\t{}\n", branch.name, branch.oid))
             .collect();
         fs::write(directory.0.join("expected"), expected).map_err(|e| e.to_string())?;
         fs::write(directory.0.join("status"), "pending").map_err(|e| e.to_string())?;
@@ -130,7 +144,7 @@ mod unix {
             .arg("-c")
             .arg(hooks)
             .args(["branch", "-D", "--quiet", "--"])
-            .args(branches.keys())
+            .args(branches.iter().map(|branch| &branch.name))
             .env(DIRECTORY, &directory.0)
             .env(PROGRAM, program)
             .stderr(Stdio::piped())
@@ -264,6 +278,6 @@ pub fn hook() -> Option<ExitCode> {
 }
 
 #[cfg(not(unix))]
-pub fn delete(_: &BTreeMap<String, Branch>, _: &Progress) -> Result<Outcome, String> {
+pub fn delete(_: &[Branch], _: &Progress) -> Result<Outcome, String> {
     Ok(Outcome::Individual)
 }

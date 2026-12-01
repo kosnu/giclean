@@ -1586,15 +1586,106 @@ mod unix {
         assert!(repo.exists("main"));
     }
 
+    fn merged_topics(repo: &Repo, count: usize, suffix: &str) -> Vec<String> {
+        let oid = repo.git(&["rev-parse", "HEAD"]);
+        let names: Vec<_> = (0..count)
+            .map(|i| format!("topic-{i:03}{suffix}"))
+            .collect();
+        let refs: String = names
+            .iter()
+            .map(|name| format!("create refs/heads/{name} {oid}\n"))
+            .collect();
+        repo.git_input(&["update-ref", "--stdin"], refs.as_bytes());
+        names
+    }
+
     #[test]
-    fn bulk_setup_failure_and_large_sets_use_individual_deletion() {
+    fn bulk_splits_by_branch_count_and_argument_bytes() {
+        let long_suffix = format!("-{}", "界".repeat(60));
+        for (count, suffix, sizes, individual) in
+            [(129, "", "128", 1), (90, long_suffix.as_str(), "85\n5", 0)]
+        {
+            let repo = Repo::new();
+            let names = merged_topics(&repo, count, suffix);
+            let hook = r#"if [ "$1" = -c ]; then echo "$(( $# - 6 ))" >> "$calls.sizes"; fi"#;
+            let output = checked(&mut shim(&repo, hook));
+            let expected: Vec<_> = names
+                .iter()
+                .map(|name| format!("{name}: deleted"))
+                .collect();
+            assert_eq!(text(&output.stdout), expected.join("\n"));
+            assert_eq!(
+                fs::read_to_string(repo.root.join("calls.sizes"))
+                    .unwrap()
+                    .trim(),
+                sizes
+            );
+            let calls = fs::read_to_string(repo.root.join("calls")).unwrap();
+            assert_eq!(
+                calls.lines().filter(|call| *call == "branch").count(),
+                individual
+            );
+            assert_eq!(
+                repo.git(&["for-each-ref", "--format=%(refname)", "refs/heads/"]),
+                "refs/heads/main"
+            );
+            assert!(!repo.work.join(".git/FETCH_HEAD").exists());
+        }
+    }
+
+    #[test]
+    fn later_guard_error_reports_completed_batches_and_stops_the_rest() {
+        for json in [false, true] {
+            let repo = Repo::new();
+            let names = merged_topics(&repo, 257, "");
+            // Fail the second guard, once the first batch has actually committed.
+            let hook = r#"if [ "$1" = for-each-ref ] && [ -n "${GICLEAN_GUARD_DIRECTORY:-}" ] && ! "$real_git" show-ref --verify --quiet refs/heads/topic-000; then exit 91; fi"#;
+            let mut command = shim(&repo, hook);
+            if json {
+                command.args(["--format", "json"]);
+            }
+            let output = command.output().unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            let remaining = repo.git(&[
+                "for-each-ref",
+                "--format=%(refname:lstrip=2)",
+                "refs/heads/topic-*",
+            ]);
+            assert_eq!(remaining, names[128..].join("\n"));
+            if json {
+                let document = json_support::parse(&output.stdout);
+                let results = document.get("executions").array();
+                for (index, name) in names.iter().enumerate() {
+                    let row = results
+                        .iter()
+                        .find(|r| r.get("target").get("name").string() == name)
+                        .unwrap();
+                    assert_eq!(
+                        row.get("outcome").string(),
+                        if index < 128 {
+                            "deleted"
+                        } else {
+                            "not_attempted"
+                        }
+                    );
+                }
+            } else {
+                let deleted: Vec<_> = names[..128]
+                    .iter()
+                    .map(|name| format!("{name}: deleted"))
+                    .collect();
+                assert_eq!(text(&output.stdout), deleted.join("\n"));
+            }
+            assert!(repo.exists("main"));
+            assert!(!repo.work.join(".git/FETCH_HEAD").exists());
+        }
+    }
+
+    #[test]
+    fn bulk_setup_failure_uses_individual_deletion_for_each_batch() {
         for count in [2, 129] {
             let repo = Repo::new();
-            let oid = repo.git(&["rev-parse", "HEAD"]);
-            let refs: String = (0..count)
-                .map(|i| format!("create refs/heads/topic-{i:03} {oid}\n"))
-                .collect();
-            repo.git_input(&["update-ref", "--stdin"], refs.as_bytes());
+            merged_topics(&repo, count, "");
             let invalid_tmp = repo.root.join("not-a-directory");
             fs::write(&invalid_tmp, "file").unwrap();
             let output = shim(&repo, "").env("TMPDIR", invalid_tmp).output().unwrap();
