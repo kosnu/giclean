@@ -10,9 +10,10 @@ macOS / Linux 対応。実行には Git 2.47 以降が必要です。
 
 同じリリースの `SHA256SUMS` でファイルの整合性を確認できます。バージョンは `giclean --version` で確認します。
 
-ソースからのビルド・インストールには Rust 1.100.0 を使用します。
+ソースからのビルド・インストールには [`rust-toolchain.toml`](rust-toolchain.toml) で指定した Rust を使用します。
 
 ```sh
+rustup toolchain install
 make install
 ```
 
