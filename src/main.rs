@@ -88,7 +88,7 @@ enum Action {
     Version,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct Branch {
     name: String,
     oid: String,
@@ -109,18 +109,16 @@ impl Branch {
         }
     }
 
-    fn protected(&self) -> bool {
-        self.protection().is_some()
+    fn recheck_protection(&self, expected_oid: &str) -> Option<ReasonCode> {
+        self.protection()
+            .or_else(|| (self.oid != expected_oid).then_some(ReasonCode::StateChanged))
     }
 
-    fn decision(&self, reason: ReasonCode) -> Decision {
-        Decision::new(
-            Target::Branch {
-                name: self.name.clone(),
-                oid: self.oid.clone(),
-            },
-            reason,
-        )
+    fn target(&self) -> Target {
+        Target::Branch {
+            name: self.name.clone(),
+            oid: self.oid.clone(),
+        }
     }
 }
 
@@ -800,66 +798,48 @@ fn latest_remote_head(progress: &Progress) -> Result<RemoteHead, String> {
     Ok(remote)
 }
 
-struct BranchInspection {
-    candidates: Vec<Branch>,
-}
-
-fn inspect_branches(
-    progress: &Progress,
-    report: &mut RunReport,
-) -> Result<BranchInspection, String> {
-    let all = branch_snapshot(None, None, progress)?;
-    for branch in all.values() {
-        report.record(branch.decision(branch.protection().unwrap_or(ReasonCode::NotInspected)));
-    }
-    let initial: BTreeMap<_, _> = all
-        .into_iter()
-        .filter(|(_, branch)| !branch.protected())
-        .collect();
+fn inspect_branches(progress: &Progress, report: &mut RunReport) -> Result<Vec<Branch>, String> {
+    let mut initial = branch_snapshot(None, None, progress)?;
+    initial.retain(|_, branch| {
+        let protection = branch.protection();
+        report.record(Decision::new(
+            branch.target(),
+            protection.unwrap_or(ReasonCode::NotInspected),
+        ));
+        protection.is_none()
+    });
     if initial.is_empty() {
-        return Ok(BranchInspection {
-            candidates: Vec::new(),
-        });
+        return Ok(Vec::new());
     }
     let remote = latest_remote_head(progress)?;
     progress.update("Checking merged branches...");
-    let mut merged = branch_snapshot(Some(&remote.oid), None, progress)?;
+    let merged = branch_snapshot(Some(&remote.oid), None, progress)?;
     let tips: BTreeSet<_> = initial
         .iter()
         .filter(|(name, _)| *name != &remote.branch && !merged.contains_key(*name))
         .map(|(_, branch)| branch.oid.as_str())
         .collect();
     let included = squash_included(&tips.into_iter().collect::<Vec<_>>(), &remote.oid, progress)?;
-    let ancestry: BTreeSet<_> = merged.keys().cloned().collect();
-    for (name, branch) in &initial {
-        if name != &remote.branch && !merged.contains_key(name) && included.contains(&branch.oid) {
-            merged.insert(name.clone(), branch.clone());
-        }
-    }
     let mut candidates = Vec::new();
-    for (name, branch) in &initial {
-        let reason = if name == &remote.branch {
+    for (name, branch) in initial {
+        let reason = if name == remote.branch {
             ReasonCode::DefaultBranch
-        } else if let Some(current) = merged.get(name) {
-            if let Some(reason) = current.protection() {
-                reason
-            } else if current.oid != branch.oid {
-                ReasonCode::StateChanged
-            } else if ancestry.contains(name) {
-                ReasonCode::Merged
-            } else {
-                ReasonCode::SquashIncluded
-            }
+        } else if let Some(current) = merged.get(&name) {
+            current
+                .recheck_protection(&branch.oid)
+                .unwrap_or(ReasonCode::Merged)
+        } else if included.contains(&branch.oid) {
+            ReasonCode::SquashIncluded
         } else {
             ReasonCode::NotMerged
         };
-        let decision = branch.decision(reason);
+        let decision = Decision::new(branch.target(), reason);
         if decision.is_deletable() {
-            candidates.push(merged[name].clone());
+            candidates.push(branch);
         }
         report.record(decision);
     }
-    Ok(BranchInspection { candidates })
+    Ok(candidates)
 }
 
 fn clean_branches(
@@ -882,10 +862,9 @@ fn execute_branches(
     if git_text(&["rev-parse", "--is-inside-work-tree"], &progress)?.trim() != "true" {
         return Err("run this command inside a Git working tree".into());
     }
-    let inspection = inspect_branches(&progress, report)?;
-    let mut candidates = inspection.candidates;
+    let mut candidates = inspect_branches(&progress, report)?;
     if let Some(selected) = selected {
-        candidates.retain(|branch| selected.contains(&branch.decision(ReasonCode::Merged).target));
+        candidates.retain(|branch| selected.contains(&branch.target()));
     }
     if candidates.is_empty() {
         progress.finish();
@@ -928,11 +907,7 @@ fn execute_branch_batch(
         match bulk::delete(batch, progress)? {
             bulk::Outcome::Deleted => {
                 for branch in batch {
-                    record_outcome(
-                        &mut report.results,
-                        &branch.decision(ReasonCode::Merged).target,
-                        Outcome::Deleted,
-                    );
+                    record_outcome(&mut report.results, &branch.target(), Outcome::Deleted);
                     results.push(render::deleted(&branch.name));
                 }
                 return Ok(true);
@@ -955,7 +930,7 @@ fn execute_branch_batch(
         })?;
         // A failed batch may have removed refs before branch-config cleanup
         // failed. Preserve those failure rows instead of silently losing them.
-        if !latest.contains_key(name) {
+        let Some(current) = latest.get(name) else {
             decision.revise(ReasonCode::TargetMissing);
             record_outcome(&mut report.results, &decision.target, Outcome::Skipped);
             if let Some(output) = &batch_failure {
@@ -969,15 +944,9 @@ fn execute_branch_batch(
                 results.push(render::failed(name, detail));
             }
             continue;
-        }
-        let current = &latest[name];
-        if let Some(reason) = current.protection() {
+        };
+        if let Some(reason) = current.recheck_protection(&branch.oid) {
             decision.revise(reason);
-            record_outcome(&mut report.results, &decision.target, Outcome::Skipped);
-            continue;
-        }
-        if current.oid != branch.oid {
-            decision.revise(ReasonCode::StateChanged);
             record_outcome(&mut report.results, &decision.target, Outcome::Skipped);
             continue;
         }
@@ -1066,7 +1035,7 @@ mod tests {
         branch.symbolic = false;
         for name in ["main", "master", "production"] {
             branch.name = name.into();
-            let d = branch.decision(branch.protection().unwrap());
+            let d = Decision::new(branch.target(), branch.protection().unwrap());
             assert_eq!(d.reason, ReasonCode::ProtectedBranch);
             assert!(!d.is_deletable());
         }
