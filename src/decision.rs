@@ -167,6 +167,51 @@ impl Decision {
     }
 }
 
+/// Retained by the caller even when inspection/execution returns an error.
+#[derive(Clone, Debug, Default)]
+pub struct RunReport {
+    pub decisions: Vec<Decision>,
+    pub results: Vec<ExecutionResult>,
+    pub error: Option<String>,
+}
+
+impl RunReport {
+    pub fn record(&mut self, decision: Decision) {
+        if let Some(old) = self
+            .decisions
+            .iter_mut()
+            .find(|old| old.target == decision.target)
+        {
+            *old = decision;
+        } else {
+            self.results.push(ExecutionResult {
+                target: decision.target.clone(),
+                outcome: Outcome::NotAttempted,
+            });
+            self.decisions.push(decision);
+        }
+    }
+
+    pub fn finish(&mut self, result: &Result<std::process::ExitCode, String>) {
+        if let Err(error) = result {
+            self.error = Some(error.clone());
+            for decision in &mut self.decisions {
+                if decision.reason == ReasonCode::NotInspected {
+                    decision.inspection_failed(error.clone());
+                }
+            }
+        }
+    }
+}
+
+pub fn record_outcome(results: &mut [ExecutionResult], target: &Target, outcome: Outcome) {
+    let result = results
+        .iter_mut()
+        .find(|result| &result.target == target)
+        .expect("inspected target has execution result");
+    result.outcome = outcome;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -257,49 +302,4 @@ mod tests {
         assert_eq!(decision.detail.as_deref(), Some("query failed"));
         assert!(decision.inspected_at >= before);
     }
-}
-
-/// Retained by the caller even when inspection/execution returns an error.
-#[derive(Clone, Debug, Default)]
-pub struct RunReport {
-    pub decisions: Vec<Decision>,
-    pub results: Vec<ExecutionResult>,
-    pub error: Option<String>,
-}
-
-impl RunReport {
-    pub fn record(&mut self, decision: Decision) {
-        if let Some(old) = self
-            .decisions
-            .iter_mut()
-            .find(|old| old.target == decision.target)
-        {
-            *old = decision;
-        } else {
-            self.results.push(ExecutionResult {
-                target: decision.target.clone(),
-                outcome: Outcome::NotAttempted,
-            });
-            self.decisions.push(decision);
-        }
-    }
-
-    pub fn finish(&mut self, result: &Result<std::process::ExitCode, String>) {
-        if let Err(error) = result {
-            self.error = Some(error.clone());
-            for decision in &mut self.decisions {
-                if decision.reason == ReasonCode::NotInspected {
-                    decision.inspection_failed(error.clone());
-                }
-            }
-        }
-    }
-}
-
-pub fn record_outcome(results: &mut [ExecutionResult], target: &Target, outcome: Outcome) {
-    let result = results
-        .iter_mut()
-        .find(|result| &result.target == target)
-        .expect("inspected target has execution result");
-    result.outcome = outcome;
 }
