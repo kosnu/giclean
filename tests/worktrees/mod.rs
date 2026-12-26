@@ -60,6 +60,37 @@ impl Repo {
             &repo.root.join("bin/gh"),
             "#!/bin/sh\nset -eu\nprintf '%s\\n' \"$*\" >> \"$TEST_GH_ROOT/gh-calls\"\nif [ -f \"$TEST_GH_ROOT/gh-action\" ]; then /bin/sh \"$TEST_GH_ROOT/gh-action\"; fi\nif [ -f \"$TEST_GH_ROOT/gh-fail\" ]; then exit 1; fi\nfor arg do\n case \"$arg\" in repos/test/repo/commits/*/pulls\\?per_page=100) oid=${arg#repos/test/repo/commits/}; oid=${oid%/pulls*};; esac\ndone\nif [ -f \"$TEST_GH_ROOT/pr/$oid\" ]; then /bin/cat \"$TEST_GH_ROOT/pr/$oid\"; fi\n",
         );
+        // Isolate every observation from the real user's process / Codex state.
+        executable(
+            &repo.root.join("bin/ps"),
+            r#"#!/bin/sh
+set -eu
+if [ -f "$TEST_GH_ROOT/ps-failed" ]; then exit 1; fi
+if [ -f "$TEST_GH_ROOT/ps-fixture" ]; then cat "$TEST_GH_ROOT/ps-fixture"; else printf '1 codex\n2 ps\n'; fi
+"#,
+        );
+        executable(
+            &repo.root.join("bin/lsof"),
+            r#"#!/bin/sh
+set -eu
+if [ -f "$TEST_GH_ROOT/lsof-failed" ]; then exit 1; fi
+if [ -f "$TEST_GH_ROOT/cwd-fixture" ]; then cwd=$(cat "$TEST_GH_ROOT/cwd-fixture"); else cwd="$TEST_GH_ROOT/work"; fi
+printf 'p1\000\nfcwd\000n%s\000\n' "$cwd"
+"#,
+        );
+        fs::write(
+            repo.root.join("cwd-fixture"),
+            repo.work.as_os_str().as_encoded_bytes(),
+        )
+        .unwrap();
+        executable(
+            &repo.root.join("bin/sqlite3"),
+            r#"#!/bin/sh
+set -eu
+if [ -f "$TEST_GH_ROOT/index-failed" ]; then exit 1; fi
+cat "$TEST_GH_ROOT/index-fixture"
+"#,
+        );
         repo
     }
 
@@ -69,7 +100,8 @@ impl Repo {
         paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
         command
             .env("PATH", std::env::join_paths(paths).unwrap())
-            .env("TEST_GH_ROOT", &self.root);
+            .env("TEST_GH_ROOT", &self.root)
+            .env_remove("CODEX_SQLITE_HOME");
         command
     }
 

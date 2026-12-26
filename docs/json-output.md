@@ -73,11 +73,13 @@ OID は Git の object format に従います（長さを SHA-1 に固定しな�
 
 不明: `state_changed`, `target_missing`, `path_unavailable`, `no_verified_merge`, `inspection_failed`, `not_inspected`, `agent_unknown`。
 
-エージェントの live 参照による保護は `agent_active` です。初期の Codex detector は live の確定を
-行わず、対象 home が存在する場合は `agent_unknown`、detail は `codex: incomplete_coverage` などの
-固定分類を返します。対象範囲と保護が広がる制約は [Codex 保護](agents/codex.md)を参照してください。
+エージェントの live 参照による保護は `agent_active`、判定不能は `agent_unknown` です。Codex の観測結果は `detail` に `codex: active`、`codex: historical`、`codex: no_reference`、`codex: incomplete_coverage` などの固定分類で表示します。`no_reference` は Git 側の削除許可ではありません。対象範囲と制約は [Codex 保護](agents/codex.md)を参照してください。
 
 実行失敗: `deletion_failed`。処理全体の失敗: `cleanup_failed`。
+
+## batch wt の JSON
+
+`giclean batch wt -d 3 --dry-run --format json` は `schema_version: 1`、`command: "batch wt"`、`dry_run`、`success`、`repositories`、`summary` を持つ JSON object を1個出力します。`repositories[]` は `path`、`outcome` (`succeeded` / `failed` / `skipped`)、`report` を持ちます。`report` は上記の `wt` の JSON object または起動・再確認失敗やスキップ時の `null` です。`summary` は `succeeded`、`failed`、`skipped`、`discovery_errors` の件数です。各 worktree の理由は `report.decisions`、実行結果は `report.executions` を参照してください。`batch br` はテキストのみです。
 
 ## 互換性方針
 

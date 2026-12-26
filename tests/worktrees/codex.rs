@@ -282,3 +282,216 @@ fn codex_home_protection_is_inherited_by_batch_wt() {
     }
     assert!(!repo.root.join("gh-calls").exists());
 }
+
+fn index_paths(repo: &Repo, home: &Path, paths: &[&Path]) {
+    fn hex(path: &Path) -> String {
+        path.as_os_str()
+            .as_encoded_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+    fs::create_dir_all(home.join("sessions")).unwrap();
+    fs::write(home.join("state_5.sqlite"), "synthetic index").unwrap();
+    let mut rows = String::new();
+    for (i, path) in paths.iter().enumerate() {
+        let rollout = home.join("sessions").join(format!("rollout-{i}.jsonl"));
+        fs::write(&rollout, "SYNTHETIC_DO_NOT_OUTPUT").unwrap();
+        rows.push_str(&format!("{}\t{}\n", hex(path), hex(&rollout)));
+    }
+    fs::write(repo.root.join("index-fixture"), rows).unwrap();
+}
+
+fn assert_agent(output: &Output, tree: &Path, reason: &str, detail: &str, outcome: &str) {
+    assert_success(output);
+    let doc = json_support::parse(&output.stdout);
+    let decision = doc
+        .get("decisions")
+        .array()
+        .iter()
+        .find(|entry| entry.get("target").get("path").string() == tree.to_str().unwrap())
+        .unwrap();
+    assert_eq!(decision.get("reason_code").string(), reason);
+    assert_eq!(decision.get("detail").string(), detail);
+    let execution = doc
+        .get("executions")
+        .array()
+        .iter()
+        .find(|entry| entry.get("target").get("path").string() == tree.to_str().unwrap())
+        .unwrap();
+    assert_eq!(execution.get("outcome").string(), outcome);
+    assert!(!text(&output.stdout).contains("SYNTHETIC_DO_NOT_OUTPUT"));
+}
+
+#[test]
+fn codex_observations_distinguish_worktree_paths_and_preserve_git_checks() {
+    let repo = Repo::wt();
+    let (tip, merge, active) = repo.topic("active", Some("merge"));
+    repo.pr(&tip, "active", &merge, old_time());
+    let (tip, merge, historical) = repo.topic("history", Some("merge"));
+    repo.pr(&tip, "history", &merge, old_time());
+    let (tip, merge, clear) = repo.topic("active-suffix", Some("merge"));
+    repo.pr(&tip, "active-suffix", &merge, old_time());
+    let (_, _, unmerged) = repo.topic("unmerged", None);
+    let home = repo.root.join(".codex");
+    index_paths(&repo, &home, &[&active, &historical]);
+    fs::write(
+        repo.root.join("cwd-fixture"),
+        active.as_os_str().as_encoded_bytes(),
+    )
+    .unwrap();
+    for dry in [true, false] {
+        let mut command = repo.wt_cli();
+        command.args(["wt", "-d", "3", "--format", "json"]);
+        if dry {
+            command.arg("--dry-run");
+        }
+        let output = command.output().unwrap();
+        assert_agent(
+            &output,
+            &active,
+            "agent_active",
+            "codex: active",
+            "not_attempted",
+        );
+        assert_unknown(&output, &historical, "codex: historical", "not_attempted");
+        assert_agent(
+            &output,
+            &clear,
+            "inactive_merged",
+            "codex: no_reference",
+            if dry { "candidate" } else { "deleted" },
+        );
+        assert_agent(
+            &output,
+            &unmerged,
+            "no_verified_merge",
+            "codex: no_reference",
+            "not_attempted",
+        );
+        assert_eq!(clear.exists(), dry);
+        assert!(active.exists() && historical.exists() && unmerged.exists());
+    }
+}
+
+#[test]
+fn completed_local_process_census_without_codex_allows_git_checks_despite_history() {
+    let repo = Repo::wt();
+    let (tip, merged, tree) = repo.topic("history", Some("merge"));
+    repo.pr(&tip, "history", &merged, old_time());
+    let home = repo.root.join(".codex");
+    index_paths(&repo, &home, &[&tree]);
+    fs::write(repo.root.join("ps-fixture"), "2 ps\n").unwrap();
+    let output = repo
+        .wt_cli()
+        .args(["wt", "-d", "3", "--dry-run", "--format", "json"])
+        .output()
+        .unwrap();
+    assert_agent(
+        &output,
+        &tree,
+        "inactive_merged",
+        "codex: no_reference",
+        "candidate",
+    );
+    assert!(tree.exists());
+}
+
+#[test]
+fn incomplete_index_or_failed_live_observation_keeps_worktree() {
+    let repo = Repo::wt();
+    let (tip, merged, tree) = repo.topic("clear", Some("merge"));
+    repo.pr(&tip, "clear", &merged, old_time());
+    let home = repo.root.join(".codex");
+    index_paths(&repo, &home, &[&repo.work]);
+    let extra = home.join("sessions/unindexed.jsonl");
+    fs::write(&extra, "SYNTHETIC_DO_NOT_OUTPUT").unwrap();
+    let output = repo
+        .wt_cli()
+        .args(["wt", "-d", "3", "--format", "json"])
+        .output()
+        .unwrap();
+    assert_unknown(
+        &output,
+        &tree,
+        "codex: incomplete_coverage",
+        "not_attempted",
+    );
+    fs::remove_file(extra).unwrap();
+    for failure in ["ps-failed", "lsof-failed", "index-failed"] {
+        let marker = repo.root.join(failure);
+        fs::write(&marker, "").unwrap();
+        let output = repo
+            .wt_cli()
+            .args(["wt", "-d", "3", "--format", "json"])
+            .output()
+            .unwrap();
+        assert_unknown(&output, &tree, "codex: read_failed", "not_attempted");
+        fs::remove_file(marker).unwrap();
+    }
+}
+
+#[test]
+fn codex_becoming_active_during_git_checks_vetoes_candidate_and_deletion() {
+    for dry in [true, false] {
+        let repo = Repo::wt();
+        let (tip, merged, tree) = repo.topic("clear", Some("merge"));
+        repo.pr(&tip, "clear", &merged, old_time());
+        let home = repo.root.join(".codex");
+        index_paths(&repo, &home, &[&repo.work]);
+        fs::write(
+            repo.root.join("gh-action"),
+            format!(
+                "printf '%s' {} > \"$TEST_GH_ROOT/cwd-fixture\"",
+                quote(&tree)
+            ),
+        )
+        .unwrap();
+        let mut cmd = repo.wt_cli();
+        cmd.args(["wt", "-d", "3", "--format", "json"]);
+        if dry {
+            cmd.arg("--dry-run");
+        }
+        let output = cmd.output().unwrap();
+        assert_agent(&output, &tree, "agent_active", "codex: active", "skipped");
+        assert!(tree.exists());
+    }
+}
+
+#[test]
+fn batch_wt_json_reports_agent_reasons_per_repository() {
+    let repo = Repo::wt();
+    let (tip, merged, active) = repo.topic("active", Some("merge"));
+    repo.pr(&tip, "active", &merged, old_time());
+    let (tip, merged, clear) = repo.topic("clear", Some("merge"));
+    repo.pr(&tip, "clear", &merged, old_time());
+    let home = repo.root.join(".codex");
+    index_paths(&repo, &home, &[&active]);
+    fs::write(
+        repo.root.join("cwd-fixture"),
+        active.as_os_str().as_encoded_bytes(),
+    )
+    .unwrap();
+    let output = checked(
+        repo.wt_cli()
+            .args(["batch", "wt", "-d", "3", "--dry-run", "--format", "json"])
+            .arg(&repo.work),
+    );
+    let doc = json_support::parse(&output.stdout);
+    let entries = doc.get("repositories").array();
+    assert_eq!(entries.len(), 1);
+    let report = entries[0].get("report");
+    let decisions = report.get("decisions").array();
+    for (tree, detail) in [(&active, "codex: active"), (&clear, "codex: no_reference")] {
+        assert_eq!(
+            decisions
+                .iter()
+                .find(|entry| entry.get("target").get("path").string() == tree.to_str().unwrap())
+                .unwrap()
+                .get("detail")
+                .string(),
+            detail
+        );
+    }
+    assert!(active.exists() && clear.exists());
+}

@@ -29,7 +29,7 @@ Git 2.47 以降と、認証済みの [GitHub CLI (`gh`)](https://cli.github.com/
 - `assume-unchanged` / `skip-worktree` が設定されたファイル、進行中の Git 操作やロックがあるもの。
 - 更新時刻が未来のもの、検査中に状態が変わったもの、エージェントの利用状況を安全に確認できないもの。
 
-**現在の Codex 保護では、対象の Codex home があるだけで全 worktree を保持します。終了済みの履歴しかなくても同じです。** 詳しくは [Codex 保護](../agents/codex.md)を参照してください。
+Codex の利用状況を worktree ごとに観測し、利用中・判定不能なら保持します。参照なしの場合も従来の Git 条件が必要です。 詳しくは [Codex 保護](../agents/codex.md)を参照してください。
 
 読み取りだけの利用や未保存の編集は更新として検出できません。別プロセスが使用・書き込み中の worktree では実行しないでください。確実に残すには `git worktree lock` を使います。
 

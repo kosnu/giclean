@@ -462,7 +462,10 @@ fn protect_with_agents(tree: &Worktree, decision: &mut Decision) -> bool {
 
     let inspection = giclean::agents::inspect(&tree.path, &[&CodexDetector]);
     let reason = match inspection.protection() {
-        Protection::Clear => return false,
+        Protection::Clear => {
+            decision.detail = Some("codex: no_reference".into());
+            return false;
+        }
         Protection::Active => ReasonCode::AgentActive,
         Protection::Unknown => ReasonCode::AgentUnknown,
     };
@@ -565,7 +568,11 @@ fn inspect_worktrees(
             decision,
         );
         match result {
-            Ok(reason) => decision.revise(reason),
+            Ok(reason) => {
+                let agent_detail = decision.detail.take();
+                decision.revise(reason);
+                decision.detail = agent_detail;
+            }
             Err(error) => {
                 decision.inspection_failed(error.clone());
                 report.record(decision.clone());
