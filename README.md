@@ -88,10 +88,10 @@ linked worktreeは正規化した共通Gitディレクトリで重複排除し�
 bareリポジトリは `bare:` として表示し、その内部は探索しません（`br` / `wt` の実行対象ではありません）。
 一覧のパスは制御文字をエスケープした引用符付き表記です。
 探索エラーは標準エラーに出力し、他のパスの探索を続行したうえで終了コード1を返します。
-`repos` はテキスト出力のみです。
+`repos --format json` で機械可読の探索結果を取得できます。
 ## 複数リポジトリの一括処理
 
-`giclean batch br --dry-run ~/dev` で複数リポジトリをまとめて確認し、`--dry-run` を `--execute` に替えて実行します。`batch wt --days 3 --dry-run ~/dev` も利用できます。探索深度・除外・エラー分離などの仕様は [一括クリーンアップ](docs/commands/batch.md) を参照してください。
+`giclean batch br --dry-run ~/dev` で複数リポジトリをまとめて確認し、`--dry-run` を `--execute` に替えて実行します。`batch wt --days 3 --dry-run ~/dev` も利用できます。`batch wt --include-registrations --use-ignored-policy` は消失登録も整理し、設定の ignored 許可を適用します（実行モードは明示）。`batch br` / `batch wt` とも `--format json` に対応します。探索深度・除外・エラー分離などの仕様は [一括クリーンアップ](docs/commands/batch.md) を参照してください。
 
 実行履歴は opt-in です。[保存方針と復旧の限界](docs/audit-history.md)を参照してください。
 ## 設定ファイル

@@ -53,6 +53,7 @@ Codex の利用状況を worktree ごとに観測し、利用中・判定不能�
 | `--include-detached` | 対応 PR の先端またはマージ結果と HEAD が完全一致する detached worktree も検査 |
 | `--no-include-detached` | 設定の `include-detached` を今回だけ無効化 |
 | `--allow-ignored <path>` | 削除してよい ignored ファイルの worktree 相対パス。繰り返し指定可能 |
+| `--allow-ignored-if-same-as-main <path>` | 主 worktree と同じ相対パスに内容が完全一致するファイルだけを許可（繰り返し指定可能） |
 | `--no-ignored-policy` | 設定の ignored 許可リストを今回だけ無効化 |
 | `--format json` | [JSON 出力](../json-output.md) |
 | `--help` | ヘルプ。`-h` は時間指定 |
@@ -94,12 +95,12 @@ giclean --config other.toml wt -d 3 --dry-run --explain
 
 - `regenerable` は `--allow-ignored` と同じく、指定した相対パスとその配下の ignored 内容を許可します。
 - `same-as-main` はファイル単位です。Git の主 worktree（現在の worktree とは限りません）の同じ相対パスに通常ファイルがあり、バイト単位で内容が一致するものだけを許可します。欠落、不一致、読取不能、symlink を経由するパスは保持します。`.env` 等を既定では許可しません。
-- `--allow-ignored` は `regenerable` への追加です。同じファイルが両方の指定に含まれても `same-as-main` の一致条件を優先します。未追跡・追跡済みの変更、入れ子の Git リポジトリ、許可外の内容は保護します。生成物の配下にある symlink 自体は従来と同じく許可され得ますが、リンク先には入りません。
+- `--allow-ignored` は `regenerable` への追加です。`--allow-ignored-if-same-as-main` は `same-as-main` への追加です。同じファイルが両方の指定に含まれても `same-as-main` の一致条件を優先します。未追跡・追跡済みの変更、入れ子の Git リポジトリ、許可外の内容は保護します。生成物の配下にある symlink 自体は従来と同じく許可され得ますが、リンク先には入りません。
 - TOML の配列に相対パスを指定します（`. / .. / .git` を含めない）。glob・変数展開はありません。不正な設定は検査・削除前にエラーにします。
 - 標準の許可はすべての単体の `wt` に適用されます。リポジトリ内の設定は自動探索しません。`--config` は標準の設定全体を置き換え、`--no-ignored-policy` は ignored 許可のみ無効化します。
 - `--dry-run --explain` または JSON の補足診断で許可の照合結果・保持理由を確認できます。ファイル内容は出力しません。候補表示・削除直前に再検査し、同一コピーは他の検査の終了後にも再比較します。並行変更と削除を完全に原子的にはできないため、他の処理と並行実行しないでください。
 
-`--include-detached` と併用できますが、`batch wt` は標準の許可リストを自動適用せず、`--allow-ignored`・`--no-ignored-policy` も使えません。削除済みの ignored ファイルは履歴から復元できません。[復旧の限界](../audit-history.md#復旧可能な範囲)を確認してください。
+`--include-detached` と併用できますが、`batch wt` は標準の許可リストを自動適用せず、明示的な `--use-ignored-policy` で適用します。CLI の両方の許可オプションも使えます。削除済みの ignored ファイルは履歴から復元できません。[復旧の限界](../audit-history.md#復旧可能な範囲)を確認してください。
 
 ## 出力と失敗時の動作
 

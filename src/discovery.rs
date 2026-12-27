@@ -8,11 +8,12 @@ use std::process::ExitCode;
 
 pub const HELP: &str = "giclean repos — Discover Git repositories
 
-Usage: giclean repos [--max-depth N] [--exclude NAME] [--] [PATH...]
+Usage: giclean repos [--max-depth N] [--exclude NAME] [--format text|json] [--] [PATH...]
 
 Lists repositories without fetching or deleting anything.
 PATH defaults to the current directory. Roots have depth 0 (default limit: 3).
 --exclude skips an exact directory basename, including roots; repeat as needed.
+--format text|json selects text or JSON output.
 Symlink directory entries are skipped; explicit symlink roots are errors.
 Root ancestors use normal path resolution. Git metadata is not traversed.
 Linked worktrees sharing a common Git directory are listed once.
@@ -339,16 +340,36 @@ pub fn discover(options: &DiscoveryOptions) -> Discovery {
     result
 }
 
-pub fn run(options: &DiscoveryOptions, out: &mut impl Write) -> Result<ExitCode, String> {
-    let result = discover(options);
-    for repo in &result.repositories {
-        writeln!(
-            out,
-            "{}: {:?}",
-            if repo.bare { "bare" } else { "repository" },
-            repo.path
-        )
-        .map_err(|e| e.to_string())?;
+pub fn run(
+    options: &DiscoveryOptions,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<ExitCode, String> {
+    let mut result = discover(options);
+    if json {
+        // Never substitute a different path for a non-UTF-8 repository name.
+        let (repositories, invalid): (Vec<_>, Vec<_>) = result
+            .repositories
+            .into_iter()
+            .partition(|repo| repo.path.to_str().is_some());
+        result.repositories = repositories;
+        result
+            .errors
+            .extend(invalid.into_iter().map(|repo| DiscoveryError {
+                path: repo.path,
+                message: "repository path is not valid UTF-8".into(),
+            }));
+        render_json(&result, out).map_err(|e| e.to_string())?;
+    } else {
+        for repo in &result.repositories {
+            writeln!(
+                out,
+                "{}: {:?}",
+                if repo.bare { "bare" } else { "repository" },
+                repo.path
+            )
+            .map_err(|e| e.to_string())?;
+        }
     }
     for error in &result.errors {
         eprintln!("giclean: {:?}: {}", error.path, error.message);
@@ -358,6 +379,39 @@ pub fn run(options: &DiscoveryOptions, out: &mut impl Write) -> Result<ExitCode,
     } else {
         ExitCode::FAILURE
     })
+}
+
+fn render_json(result: &Discovery, out: &mut impl Write) -> std::io::Result<()> {
+    use crate::json::string;
+    write!(
+        out,
+        "{{\"schema_version\":1,\"command\":\"repos\",\"success\":{},\"repositories\":[",
+        result.errors.is_empty()
+    )?;
+    for (i, repo) in result.repositories.iter().enumerate() {
+        if i > 0 {
+            write!(out, ",")?;
+        }
+        write!(out, "{{\"path\":")?;
+        string(out, repo.path.to_str().expect("validated repository path"))?;
+        write!(out, ",\"bare\":{}}}", repo.bare)?;
+    }
+    write!(out, "],\"errors\":[")?;
+    for (i, error) in result.errors.iter().enumerate() {
+        if i > 0 {
+            write!(out, ",")?;
+        }
+        write!(out, "{{\"path\":")?;
+        if let Some(path) = error.path.to_str() {
+            string(out, path)?;
+        } else {
+            write!(out, "null")?;
+        }
+        write!(out, ",\"message\":")?;
+        string(out, &error.message)?;
+        write!(out, "}}")?;
+    }
+    writeln!(out, "]}}")
 }
 
 #[cfg(all(test, unix))]

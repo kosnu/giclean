@@ -17,7 +17,7 @@ use crate::{Action, git, git_command_text, git_text, progress::Progress, valid_o
 pub const HELP: &str = "giclean wt — Clean worktrees and stale registrations
 
 Usage: giclean wt (-d <days> | -h <hours>) [--dry-run | --execute] [--existing-only] [--explain] [--include-detached] [--format text|json]
-                  [--allow-ignored <path>]... [--no-ignored-policy]
+                  [--allow-ignored <path>]... [--allow-ignored-if-same-as-main <path>]... [--no-ignored-policy]
 
 Subcommands:
   prune  Remove stale registrations only, not worktree directories or branches
@@ -35,6 +35,8 @@ Options:
   --allow-squash-history-loss  Explicitly permit verified squash history loss for stale registrations
   --allow-ignored <path>
                       Permit this regenerable ignored path (repeatable)
+  --allow-ignored-if-same-as-main <path>
+                      Allow a file only when identical to the main worktree
   --no-ignored-policy  Skip the default user ignored policy file
   --explain           Explain decisions, including kept worktrees
   --include-detached  Check detached HEADs using verified PR merge evidence
@@ -57,6 +59,7 @@ pub fn parse_args(args: &[OsString], config_policy: IgnoredPolicy) -> Result<Act
     }
     let mut age = None;
     let mut allow_ignored = Vec::new();
+    let mut allow_same_as_main = Vec::new();
     let mut ignored_policy = None;
     let mut mode = None;
     let mut existing_only = false;
@@ -89,13 +92,17 @@ pub fn parse_args(args: &[OsString], config_policy: IgnoredPolicy) -> Result<Act
             include_detached = Some(option == "--include-detached");
             continue;
         }
-        if option == "--allow-ignored" {
+        if option == "--allow-ignored" || option == "--allow-ignored-if-same-as-main" {
             let value = args
                 .next()
                 .ok_or("--allow-ignored requires a relative path")?;
             let path = ignored::relative_path(value)
                 .ok_or("--allow-ignored requires a relative path without . / .. / .git")?;
-            allow_ignored.push(path);
+            if option == "--allow-ignored" {
+                allow_ignored.push(path);
+            } else {
+                allow_same_as_main.push(path);
+            }
             continue;
         }
         if option == "--no-ignored-policy" {
@@ -122,6 +129,7 @@ pub fn parse_args(args: &[OsString], config_policy: IgnoredPolicy) -> Result<Act
     let age = age.ok_or("specify --days or --hours")?;
     let mut ignored_policy = ignored_policy.unwrap_or(config_policy);
     ignored_policy.add_regenerable(allow_ignored);
+    ignored_policy.add_same_as_main(allow_same_as_main);
     let combined = mode.is_some() && !existing_only;
     if allow_squash && !combined {
         return Err("--allow-squash-history-loss requires combined --dry-run or --execute".into());

@@ -542,3 +542,61 @@ fn malformed_default_config_fails_closed_and_help_remains_available() {
         "batch must not apply ignored-file permissions implicitly"
     );
 }
+
+#[test]
+fn batch_ignored_policy_requires_opt_in_and_preserves_same_as_main() {
+    for identical in [true, false] {
+        let (repo, tree, config) = copy_fixture();
+        if !identical {
+            fs::write(tree.join(".env"), "different").unwrap();
+            repo.age_tree(&tree);
+        }
+        checked(
+            repo.wt_cli()
+                .arg("--config")
+                .arg(&config)
+                .args(["batch", "wt", "-d", "3", "--execute"])
+                .arg(&repo.work),
+        );
+        assert!(tree.exists());
+        let preview = checked(
+            repo.wt_cli()
+                .arg("--config")
+                .arg(&config)
+                .args([
+                    "batch",
+                    "wt",
+                    "-d",
+                    "3",
+                    "--use-ignored-policy",
+                    "--allow-ignored",
+                    ".env",
+                    "--dry-run",
+                ])
+                .arg(&repo.work),
+        );
+        assert_eq!(text(&preview.stdout).contains("candidate:"), identical);
+        assert!(tree.exists());
+        checked(
+            repo.wt_cli()
+                .arg("--config")
+                .arg(&config)
+                .args([
+                    "batch",
+                    "wt",
+                    "-d",
+                    "3",
+                    "--use-ignored-policy",
+                    "--allow-ignored",
+                    ".env",
+                    "--execute",
+                ])
+                .arg(&repo.work),
+        );
+        assert_eq!(tree.exists(), !identical);
+        assert_eq!(
+            fs::read(repo.work.join(".env")).unwrap(),
+            b"dummy-value\0\n"
+        );
+    }
+}

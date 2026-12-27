@@ -89,7 +89,9 @@ fn execution_requires_explicit_mode_and_valid_arguments_before_mutation() {
         vec![],
         vec!["--execute", "--dry-run"],
         vec!["--execute", "--bogus"],
-        vec!["--execute", "--format", "json"],
+        vec!["--execute", "--format", "invalid"],
+        vec!["--execute", "--include-registrations"],
+        vec!["--execute", "--use-ignored-policy"],
         vec!["--execute", "--max-depth", "-1"],
     ] {
         let output = batch(&[&repo], &options);
@@ -226,5 +228,52 @@ fn separate_git_metadata_is_skipped_and_main_worktree_is_preferred() {
         assert_eq!(repo.exists("merged"), mode == "--dry-run");
         assert!(repo.exists("linked"));
         assert!(repo.exists("main"));
+    }
+}
+
+#[test]
+fn batch_br_json_preserves_child_reports_and_partial_failure() {
+    let a = Repo::new();
+    let b = Repo::new();
+    a.git(&["branch", "merged"]);
+    b.git(&["branch", "merged"]);
+    a.git(&["remote", "remove", "origin"]);
+    for mode in ["--dry-run", "--execute"] {
+        let output = batch(&[&a, &b], &[mode, "--format", "json"]);
+        assert_eq!(output.status.code(), Some(1));
+        let doc = json_support::parse(&output.stdout);
+        assert_eq!(doc.get("command").string(), "batch br");
+        assert_eq!(doc.get("success"), &json_support::Json::Bool(false));
+        assert_eq!(
+            doc.get("dry_run"),
+            &json_support::Json::Bool(mode == "--dry-run")
+        );
+        assert_eq!(
+            doc.get("summary").get("succeeded"),
+            &json_support::Json::Number(1)
+        );
+        assert_eq!(
+            doc.get("summary").get("failed"),
+            &json_support::Json::Number(1)
+        );
+        let success = doc
+            .get("repositories")
+            .array()
+            .iter()
+            .find(|entry| entry.get("outcome").string() == "succeeded")
+            .unwrap();
+        let report = success.get("report");
+        assert_eq!(report.get("command").string(), "br");
+        assert!(report.get("executions").array().iter().any(|entry| {
+            entry.get("target").get("name").string() == "merged"
+                && entry.get("outcome").string()
+                    == if mode == "--dry-run" {
+                        "candidate"
+                    } else {
+                        "deleted"
+                    }
+        }));
+        assert_eq!(b.exists("merged"), mode == "--dry-run");
+        assert!(a.exists("merged"));
     }
 }

@@ -1198,3 +1198,56 @@ fn combined_cleanup_stops_before_live_deletion_on_structural_prune_failure() {
     assert!(!output.status.success());
     assert!(stale.exists() && live.exists());
 }
+
+#[test]
+fn batch_wt_explicitly_includes_registration_cleanup() {
+    let repo = Repo::wt();
+    let (tip, merged, live) = repo.topic("topic", Some("merge"));
+    repo.pr(&tip, "topic", &merged, old_time());
+    let stale = stale_registration(&repo, "stale-safe", false);
+    let unique = stale_registration(&repo, "stale-unique", true);
+    let preview = checked(
+        repo.wt_cli()
+            .args(["batch", "wt", "-d", "3", "--dry-run", "--format", "json"])
+            .arg(&repo.work),
+    );
+    assert!(!text(&preview.stdout).contains("\"kind\":\"registration\""));
+    for mode in ["--dry-run", "--execute"] {
+        let output = checked(
+            repo.wt_cli()
+                .args([
+                    "batch",
+                    "wt",
+                    "-d",
+                    "3",
+                    mode,
+                    "--include-registrations",
+                    "--format",
+                    "json",
+                ])
+                .arg(&repo.work),
+        );
+        let doc = json_support::parse(&output.stdout);
+        let executions = doc.get("repositories").array()[0]
+            .get("report")
+            .get("executions")
+            .array();
+        assert!(
+            executions
+                .iter()
+                .any(
+                    |entry| entry.get("target").get("kind").string() == "registration"
+                        && entry.get("target").get("name").string() == "stale-safe"
+                        && entry.get("outcome").string()
+                            == if mode == "--dry-run" {
+                                "candidate"
+                            } else {
+                                "deleted"
+                            }
+                )
+        );
+        assert_eq!(stale.exists(), mode == "--dry-run");
+        assert_eq!(live.exists(), mode == "--dry-run");
+        assert!(unique.exists());
+    }
+}

@@ -38,11 +38,11 @@ giclean --no-config wt -d 5 --dry-run
 | `exclude` | 同上 | 除外ディレクトリの正確な basename の配列。glob やパスは不可 |
 | `wt-days` / `wt-hours` | `wt`, `wt prune`, `batch wt` | 待機時間。正の整数でいずれか一つだけ指定 |
 | `include-detached` | `wt`, `batch wt` | detached HEAD の検査を有効化する真偽値。既定は false |
-| `ignored.regenerable` | 単体の `wt` | 再生成可能な相対パスの配列 |
-| `ignored.same-as-main` | 単体の `wt` | 主 worktree と内容が完全一致する場合だけ削除を許可するファイルの相対パスの配列 |
+| `ignored.regenerable` | 単体の `wt`、`batch wt --use-ignored-policy` | 再生成可能な相対パスの配列 |
+| `ignored.same-as-main` | 単体の `wt`、`batch wt --use-ignored-policy` | 主 worktree と内容が完全一致する場合だけ削除を許可するファイルの相対パスの配列 |
 
 同じ待機時間を、実体のある worktree はマージまたはそれより新しい活動後、消失登録は登録情報の最終更新後から数えます。
-設定ファイルは一度だけ読み込み、batch の各プロセスには解決済みの CLI 引数を渡します。batch では ignored 許可を適用しません。
+設定ファイルは一度だけ読み込み、batch の各プロセスには解決済みの CLI 引数を渡します。batch では `--use-ignored-policy` を明示した場合に限り設定の ignored 許可を適用します。
 
 ## 優先順位
 
@@ -52,12 +52,12 @@ giclean --no-config wt -d 5 --dry-run
 - CLI の `--exclude` があれば、設定の除外リスト全体を置き換えます。
 - CLI の `--days` / `--hours`（`-d` / `-h`）のどちらでも設定の待機時間を置き換えます。
 - `--include-detached` / `--no-include-detached` は設定を今回だけ上書きします。
-- `--allow-ignored` は再生成可能なパスへの追加です。完全一致条件を優先し、`--no-ignored-policy` は設定内の ignored 許可のみ無効化します。
+- `--allow-ignored` は再生成可能なパスへの追加、`--allow-ignored-if-same-as-main` は同一ファイル条件への追加です。完全一致条件を優先し、`--no-ignored-policy` は設定内の ignored 許可のみ無効化します。
 - 未設定なら探索は `.`、深さ 3、追加の除外なし。 worktree の待機時間・ignored 許可には既定値を追加しません。
 - 設定値は CLI で上書きしていても検証します。対象外のコマンドには適用しません。help はコマンドを実行しません。
 
 ## 安全性
 
-ignored 許可は利用者自身が [設定の条件](commands/wt.md#ignored-ファイルを許可する場合) を理解したうえで追加してください。すべての単体 `wt` に適用されるので、再生成できるパスか主 worktree に同一コピーのあるファイルに限定します。`--execute`、`--dry-run`、表示方法、個別破棄や履歴損失の許可は保存できません。
+ignored 許可は利用者自身が [設定の条件](commands/wt.md#ignored-ファイルを許可する場合) を理解したうえで追加してください。すべての単体 `wt` と、明示的に選択した batch に適用されるので、再生成できるパスか主 worktree に同一コピーのあるファイルに限定します。`--execute`、`--dry-run`、表示方法、個別破棄や履歴損失の許可は保存できません。
 batch と `wt prune` の実行モードは引き続き毎回明示してください。設定だけで統合削除の実行範囲は拡大しません。
 `br` / モード無指定の `wt` の従来の削除範囲は変わりません。`wt` の統合整理は `--execute` を明示します。候補確認には必ず `--dry-run --explain` を指定してください。保護対象、no-fetch、保守的な削除判定、削除直前の再検査は維持します。
