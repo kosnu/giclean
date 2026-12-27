@@ -5,9 +5,10 @@ giclean batch br --dry-run --explain ~/dev              # 候補と保持理由�
 giclean batch br --execute ~/dev                        # 確認なしで削除
 giclean batch wt --days 3 --dry-run ~/dev ~/work         # worktree の候補を確認
 giclean batch wt --days 3 --execute ~/dev                # 確認なしで削除
+giclean batch wt --days 3 --include-registrations --use-ignored-policy --dry-run ~/dev
 ```
 
-**`--dry-run` または `--execute` のどちらかが必須です。** 発見したリポジトリごとに [br](br.md) / [wt](wt.md) と同じ削除・保護条件を使います。自動 fetch はしません。`batch wt` は互換性のため実体のある worktree のみを対象とします。消失登録も整理するには各リポジトリで `wt --execute` を明示してください。github.com の `origin` と認証済み `gh` が必要です。
+**`--dry-run` または `--execute` のどちらかが必須です。** 発見したリポジトリごとに [br](br.md) / [wt](wt.md) と同じ削除・保護条件を使います。自動 fetch はしません。`batch wt` は既定では実体のある worktree のみを対象とします。`--include-registrations` を明示すると、単体の `wt --dry-run` / `wt --execute` と同じく消失登録も整理します。履歴損失の許可や個別破棄は一括実行できません。github.com の `origin` と認証済み `gh` が必要です。
 
 ## 探索する範囲
 
@@ -22,7 +23,9 @@ giclean batch wt --days 3 --execute ~/dev                # 確認なしで削除
 
 - シンボリックリンクをたどらず、bare リポジトリは処理しません。
 - 同じリポジトリの worktree は重複して処理しません。探索範囲内の主 worktree を優先しますが、現在いる worktree の保護は維持します。
-- `wt` の `--include-detached` / `--no-include-detached` は使えます。`--format json` で [リポジトリごとの判定と実行結果](../json-output.md#batch-wt-の-json) を取得できます。ignored 許可リストは自動適用せず、`--allow-ignored`・`--no-ignored-policy`・`--interactive` は使えません。必要なら各リポジトリで単体のコマンドを実行してください。
+- `wt` の `--include-detached` / `--no-include-detached` は使えます。`br`・`wt` とも `--format json` で [リポジトリごとの判定と実行結果](../json-output.md#batch-の-json) を取得できます。
+- `batch wt` の ignored 許可は既定で無効です。`--use-ignored-policy` でユーザー設定の `[ignored]` を明示的に適用できます。`--allow-ignored` / `--allow-ignored-if-same-as-main` も個々の実行に指定できます。前者は再生成可能なパス、後者は主 worktree と同一のファイルに限定します。設定の照合条件は各リポジトリで独立に検査し、同一条件を優先します。`--use-ignored-policy` を指定しなければ CLI の明示許可だけを使います。
+- `--interactive`、個別破棄、履歴損失の許可は単体コマンドで実行してください。
 
 ## 出力と失敗時の動作
 

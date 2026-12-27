@@ -169,7 +169,7 @@ fn run(args: Vec<OsString>, report: &mut RunReport, policy: worktrees::IgnoredPo
     if let Some(status) = worktree_prune::hook(&args) {
         return status;
     }
-    if let Some(status) = batch::hook(&args) {
+    if let Some(status) = batch::hook(&args, &policy) {
         return status;
     }
     let (action, format) = match parse_options(args.into_iter(), policy) {
@@ -188,7 +188,9 @@ fn run(args: Vec<OsString>, report: &mut RunReport, policy: worktrees::IgnoredPo
     );
     report.explain_details = show_explanation && format == OutputFormat::Text;
     let result = match action {
-        Action::Repositories(options) => discovery::run(&options, &mut out),
+        Action::Repositories(options) => {
+            discovery::run(&options, format == OutputFormat::Json, &mut out)
+        }
         Action::RepositoriesHelp => write!(out, "{}", discovery::HELP)
             .map(|()| ExitCode::SUCCESS)
             .map_err(|e| e.to_string()),
@@ -279,7 +281,10 @@ fn parse_options(
     policy: worktrees::IgnoredPolicy,
 ) -> Result<(Action, OutputFormat), String> {
     let args: Vec<_> = args.collect();
-    if !args.first().is_some_and(|arg| arg == "br" || arg == "wt") {
+    if !args
+        .first()
+        .is_some_and(|arg| arg == "br" || arg == "wt" || arg == "repos")
+    {
         return parse_args(args.into_iter(), policy).map(|action| (action, OutputFormat::Text));
     }
     let mut filtered = Vec::with_capacity(args.len());
@@ -287,7 +292,13 @@ fn parse_options(
     let mut args = args.into_iter();
     filtered.push(args.next().unwrap());
     let worktrees = filtered[0] == "wt";
+    let repositories = filtered[0] == "repos";
     while let Some(arg) = args.next() {
+        if repositories && arg == "--" {
+            filtered.push(arg);
+            filtered.extend(args);
+            break;
+        }
         if arg == "--format" {
             if format.is_some() {
                 return Err("specify --format only once".into());
@@ -298,11 +309,19 @@ fn parse_options(
                 _ => return Err("--format requires text or json".into()),
             });
         } else {
-            let takes_value = worktrees
-                && matches!(
-                    arg.to_str(),
-                    Some("-d" | "--days" | "-h" | "--hours" | "--allow-ignored")
-                );
+            let takes_value = (repositories
+                && matches!(arg.to_str(), Some("--exclude" | "--max-depth")))
+                || (worktrees
+                    && matches!(
+                        arg.to_str(),
+                        Some(
+                            "-d" | "--days"
+                                | "-h"
+                                | "--hours"
+                                | "--allow-ignored"
+                                | "--allow-ignored-if-same-as-main"
+                        )
+                    ));
             filtered.push(arg);
             if takes_value && let Some(value) = args.next() {
                 filtered.push(value);
@@ -312,7 +331,10 @@ fn parse_options(
     let action = parse_args(filtered.into_iter(), policy)?;
     let format = format.unwrap_or(OutputFormat::Text);
     if format == OutputFormat::Json
-        && !matches!(action, Action::Branches { .. } | Action::Worktrees { .. })
+        && !matches!(
+            action,
+            Action::Branches { .. } | Action::Worktrees { .. } | Action::Repositories(_)
+        )
     {
         return Err("--format json cannot be combined with help".into());
     }

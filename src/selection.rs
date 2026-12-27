@@ -41,7 +41,13 @@ fn interactive_positions(args: &[OsString]) -> Vec<usize> {
             || (worktrees
                 && matches!(
                     arg,
-                    Some("-d" | "--days" | "-h" | "--hours" | "--allow-ignored")
+                    Some(
+                        "-d" | "--days"
+                            | "-h"
+                            | "--hours"
+                            | "--allow-ignored"
+                            | "--allow-ignored-if-same-as-main"
+                    )
                 ));
         index += if takes_value { 2 } else { 1 };
     }

@@ -235,7 +235,7 @@ fn repos_option_validation_and_dash_prefixed_roots() {
         vec!["--exclude", "a/b"],
         vec!["--exclude", ".."],
         vec!["--wat"],
-        vec!["--format", "json"],
+        vec!["--format", "invalid"],
     ] {
         let output = repo.cli().arg("repos").args(&args).output().unwrap();
         assert_eq!(output.status.code(), Some(2), "{args:?}");
@@ -259,6 +259,19 @@ fn non_utf8_path_bytes_are_preserved() {
     init(&repo, &strange);
     let output = checked(repo.cli().arg("repos").arg(&strange));
     assert_eq!(rows(&output), vec![row("repository", &strange)]);
+    let output = repo
+        .cli()
+        .args(["repos", "--format", "json"])
+        .arg(&strange)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let doc = json_support::parse(&output.stdout);
+    assert!(doc.get("repositories").array().is_empty());
+    assert_eq!(
+        doc.get("errors").array()[0].get("path"),
+        &json_support::Json::Null
+    );
 }
 
 #[cfg(unix)]
@@ -402,4 +415,61 @@ fn configuration_never_supplies_execute_and_invalid_config_stops_before_cleanup(
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert!(!repo.work.join(".git/FETCH_HEAD").exists());
+}
+
+#[test]
+fn repos_json_reports_discovery_and_partial_failure_without_mutation() {
+    let repo = Repo::new();
+    let nested = repo.work.join("nested \"repo");
+    init(&repo, &nested);
+    let missing = repo.root.join("missing");
+    let output = repo
+        .cli()
+        .args(["repos", "--format", "json"])
+        .arg(&repo.root)
+        .arg(&missing)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let document = json_support::parse(&output.stdout);
+    assert_eq!(document.get("command").string(), "repos");
+    assert_eq!(document.get("success"), &json_support::Json::Bool(false));
+    let entries = document.get("repositories").array();
+    assert_eq!(entries.len(), 3);
+    assert!(entries.iter().any(|entry| entry.get("path").string()
+        == nested.canonicalize().unwrap().to_str().unwrap()
+        && entry.get("bare") == &json_support::Json::Bool(false)));
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.get("bare") == &json_support::Json::Bool(true))
+    );
+    assert_eq!(
+        document.get("errors").array()[0].get("path").string(),
+        missing.to_str().unwrap()
+    );
+    assert!(!repo.work.join(".git/FETCH_HEAD").exists());
+    // The separator preserves a literal flag-shaped root.
+    let flag_root = repo.root.join("--format");
+    init(&repo, &flag_root);
+    let output = checked(
+        repo.cli()
+            .current_dir(&repo.root)
+            .args(["repos", "--format", "json", "--", "--format"]),
+    );
+    assert_eq!(
+        json_support::parse(&output.stdout)
+            .get("repositories")
+            .array()
+            .len(),
+        1
+    );
+    for args in [
+        vec!["repos", "--format"],
+        vec!["repos", "--format", "json", "--format", "text"],
+    ] {
+        let output = repo.cli().args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+    }
 }

@@ -16,9 +16,14 @@ Options:
   --max-depth N      Search depth from each root (default: 3)
   --exclude NAME     Skip directories with this exact basename (repeatable)
   --explain          Include existing cleanup explanations
-  --format text|json Output grouped text or JSON (JSON for wt only)
+  --format text|json Output grouped text or JSON
   --days N, --hours N Worktree age options (wt only)
   --include-detached Check detached HEAD merge evidence (wt only)
+  --include-registrations  Also clean stale worktree registrations (wt only)
+  --use-ignored-policy     Apply the resolved user ignored policy (wt only)
+  --allow-ignored PATH    Explicitly allow regenerable ignored paths (wt only)
+  --allow-ignored-if-same-as-main PATH
+                           Allow an ignored file only if identical to main (wt only)
   --help             Show help
   --                 Treat remaining arguments as root paths
 
@@ -33,9 +38,10 @@ struct Options {
     discovery: DiscoveryOptions,
     cleanup: Vec<OsString>,
     json: bool,
+    dry_run: bool,
 }
 
-pub fn hook(args: &[OsString]) -> Option<ExitCode> {
+pub fn hook(args: &[OsString], policy: &crate::worktrees::IgnoredPolicy) -> Option<ExitCode> {
     if args.first().is_none_or(|arg| arg != "batch") {
         return None;
     }
@@ -46,7 +52,7 @@ pub fn hook(args: &[OsString]) -> Option<ExitCode> {
         print!("{HELP}");
         return Some(ExitCode::SUCCESS);
     }
-    let options = match parse(&args[1..]) {
+    let options = match parse(&args[1..], policy) {
         Ok(options) => options,
         Err(error) => {
             eprintln!("giclean batch: {error}\nUse giclean batch --help for usage.");
@@ -62,7 +68,7 @@ pub fn hook(args: &[OsString]) -> Option<ExitCode> {
     })
 }
 
-fn parse(args: &[OsString]) -> Result<Options, String> {
+fn parse(args: &[OsString], policy: &crate::worktrees::IgnoredPolicy) -> Result<Options, String> {
     if !args.first().is_some_and(|arg| arg == "br" || arg == "wt") {
         return Err("expected br or wt".into());
     }
@@ -74,6 +80,8 @@ fn parse(args: &[OsString]) -> Result<Options, String> {
     let mut mode = None;
     let mut format_seen = false;
     let mut json = false;
+    let mut registrations = false;
+    let mut use_policy = false;
     let mut args = args[1..].iter();
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -115,12 +123,22 @@ fn parse(args: &[OsString]) -> Result<Options, String> {
                 format_seen = true;
                 match args.next().and_then(|value| value.to_str()) {
                     Some("text") => {}
-                    Some("json") if cleanup[0] == "wt" => json = true,
-                    _ => return Err("batch supports --format text or --format json for wt".into()),
+                    Some("json") => json = true,
+                    _ => return Err("--format requires text or json".into()),
                 }
             }
             Some("--include-detached" | "--no-include-detached") if cleanup[0] == "wt" => {
                 cleanup.push(arg.clone())
+            }
+            Some("--include-registrations") if cleanup[0] == "wt" && !registrations => {
+                registrations = true;
+            }
+            Some("--use-ignored-policy") if cleanup[0] == "wt" && !use_policy => {
+                use_policy = true;
+            }
+            Some("--allow-ignored" | "--allow-ignored-if-same-as-main") if cleanup[0] == "wt" => {
+                cleanup.push(arg.clone());
+                cleanup.push(args.next().ok_or("ignored option requires a path")?.clone());
             }
             Some("--explain") => cleanup.push(arg.clone()),
             Some("--days" | "--hours" | "-d" | "-h") if cleanup[0] == "wt" => {
@@ -138,10 +156,20 @@ fn parse(args: &[OsString]) -> Result<Options, String> {
         }
     }
     // Existing batch invocations must not silently gain registration cleanup.
+    let dry_run = mode.ok_or("specify --dry-run to preview or --execute to delete")?;
     if cleanup[0] == "wt" {
-        cleanup.push("--existing-only".into());
-    }
-    if mode.ok_or("specify --dry-run to preview or --execute to delete")? {
+        if !registrations {
+            cleanup.push("--existing-only".into());
+        }
+        if use_policy {
+            policy.append_cli_args(&mut cleanup);
+        }
+        cleanup.push(if dry_run {
+            "--dry-run".into()
+        } else {
+            "--execute".into()
+        });
+    } else if dry_run {
         cleanup.push("--dry-run".into());
     }
     if json {
@@ -160,6 +188,7 @@ fn parse(args: &[OsString]) -> Result<Options, String> {
         },
         cleanup,
         json,
+        dry_run,
     })
 }
 
@@ -320,7 +349,7 @@ fn run(options: Options) -> Result<ExitCode, String> {
         }
     }
     if options.json {
-        write!(out, "{{\"schema_version\":1,\"command\":\"batch wt\",\"dry_run\":{},\"success\":{},\"repositories\":[", options.cleanup.iter().any(|arg| arg == "--dry-run"), !failed).map_err(|e| e.to_string())?;
+        write!(out, "{{\"schema_version\":1,\"command\":\"batch {}\",\"dry_run\":{},\"success\":{},\"repositories\":[", options.cleanup[0].to_str().expect("validated command"), options.dry_run, !failed).map_err(|e| e.to_string())?;
         for (i, (path, outcome, report)) in json_entries.iter().enumerate() {
             if i > 0 {
                 write!(out, ",").map_err(|e| e.to_string())?;

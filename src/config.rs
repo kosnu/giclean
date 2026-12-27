@@ -140,6 +140,7 @@ impl Config {
                         | "--exclude"
                         | "--format"
                         | "--allow-ignored"
+                        | "--allow-ignored-if-same-as-main"
                         | "--review-retained"
                 )
             ) || (wt
@@ -167,7 +168,12 @@ impl Config {
                 Some("--include-detached" | "--no-include-detached") if wt => {
                     detached = true;
                 }
-                Some("--format" | "--allow-ignored" | "--review-retained") => {
+                Some(
+                    "--format"
+                    | "--allow-ignored"
+                    | "--allow-ignored-if-same-as-main"
+                    | "--review-retained",
+                ) => {
                     i += 1;
                 }
                 Some(s) if s.starts_with('-') => {}

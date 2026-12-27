@@ -31,8 +31,24 @@ impl Policy {
         self.regenerable.extend(paths);
     }
 
+    pub(super) fn add_same_as_main(&mut self, paths: Vec<PathBuf>) {
+        self.same_as_main.extend(paths);
+    }
+
+    // Forward only the already validated policy, never re-read a config from a child cwd.
+    pub(crate) fn append_cli_args(&self, args: &mut Vec<std::ffi::OsString>) {
+        for (flag, paths) in [
+            ("--allow-ignored", &self.regenerable),
+            ("--allow-ignored-if-same-as-main", &self.same_as_main),
+        ] {
+            for path in paths {
+                args.extend([flag.into(), path.as_os_str().to_owned()]);
+            }
+        }
+    }
+
     pub(super) fn reports_details(&self) -> bool {
-        self.configured || !self.regenerable.is_empty()
+        self.configured || !self.regenerable.is_empty() || !self.same_as_main.is_empty()
     }
 }
 

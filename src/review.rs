@@ -28,7 +28,15 @@ pub fn hook(
             rest.push(arg.clone());
             if matches!(
                 arg.to_str(),
-                Some("--format" | "--allow-ignored" | "--days" | "--hours" | "-d" | "-h")
+                Some(
+                    "--format"
+                        | "--allow-ignored"
+                        | "--allow-ignored-if-same-as-main"
+                        | "--days"
+                        | "--hours"
+                        | "-d"
+                        | "-h"
+                )
             ) && let Some(value) = iter.next()
             {
                 rest.push(value.clone());

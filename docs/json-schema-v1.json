@@ -1,69 +1,18 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/kosnu/giclean/blob/main/docs/json-schema-v1.json",
-  "title": "giclean cleanup result version 1",
-  "type": "object",
-  "required": [
-    "schema_version",
-    "command",
-    "dry_run",
-    "success",
-    "decisions",
-    "executions",
-    "error"
-  ],
-  "properties": {
-    "schema_version": {
-      "const": 1
+  "title": "giclean JSON result version 1",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/cleanup"
     },
-    "command": {
-      "enum": [
-        "br",
-        "wt",
-        "wt prune"
-      ]
+    {
+      "$ref": "#/$defs/batch"
     },
-    "dry_run": {
-      "type": "boolean"
-    },
-    "success": {
-      "type": "boolean"
-    },
-    "decisions": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/decision"
-      }
-    },
-    "executions": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/execution"
-      }
-    },
-    "error": {
-      "anyOf": [
-        {
-          "type": "null"
-        },
-        {
-          "type": "object",
-          "required": [
-            "code",
-            "message"
-          ],
-          "properties": {
-            "code": {
-              "type": "string"
-            },
-            "message": {
-              "type": "string"
-            }
-          }
-        }
-      ]
+    {
+      "$ref": "#/$defs/repos"
     }
-  },
+  ],
   "$defs": {
     "target": {
       "oneOf": [
@@ -305,6 +254,218 @@
             "string",
             "null"
           ]
+        }
+      }
+    },
+    "cleanup": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "command",
+        "dry_run",
+        "success",
+        "decisions",
+        "executions",
+        "error"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "command": {
+          "enum": [
+            "br",
+            "wt",
+            "wt prune"
+          ]
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "success": {
+          "type": "boolean"
+        },
+        "decisions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/decision"
+          }
+        },
+        "executions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/execution"
+          }
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "required": [
+                "code",
+                "message"
+              ],
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "batch": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "command",
+        "success",
+        "dry_run",
+        "repositories",
+        "summary"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "command": {
+          "enum": [
+            "batch br",
+            "batch wt"
+          ]
+        },
+        "success": {
+          "type": "boolean"
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "repositories": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "path",
+              "outcome",
+              "report"
+            ],
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "outcome": {
+                "enum": [
+                  "succeeded",
+                  "failed",
+                  "skipped"
+                ]
+              },
+              "report": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/$defs/cleanup"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "summary": {
+          "type": "object",
+          "required": [
+            "succeeded",
+            "failed",
+            "skipped",
+            "discovery_errors"
+          ],
+          "properties": {
+            "succeeded": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "failed": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "skipped": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "discovery_errors": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    },
+    "repos": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "command",
+        "success",
+        "repositories",
+        "errors"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "command": {
+          "const": "repos"
+        },
+        "success": {
+          "type": "boolean"
+        },
+        "repositories": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "path",
+              "bare"
+            ],
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "bare": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "errors": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "path",
+              "message"
+            ],
+            "properties": {
+              "path": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          }
         }
       }
     }
