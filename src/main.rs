@@ -20,6 +20,7 @@ mod selection;
 mod ssh;
 #[cfg(unix)]
 mod terminal;
+mod virtual_merge;
 mod worktree_prune;
 mod worktrees;
 
@@ -53,7 +54,8 @@ Usage: giclean br [--dry-run] [--explain] [--format text|json]
 
 Delete local branches merged into origin's latest default branch.
 Includes squash changes when all changed paths match in content and permissions
-at one point in the default branch's first-parent history.
+at one point in the default branch's first-parent history, or a clean virtual
+merge exactly matches an entire historical integration tree.
 
 Options:
   --format text|json  Select output format (default: text)
@@ -479,6 +481,16 @@ fn squash_included(
     target: &str,
     progress: &Progress,
 ) -> Result<BTreeSet<String>, String> {
+    squash_proofs(tips, target, progress, false).map(|(exact, _)| exact)
+}
+
+type SquashProofs = (BTreeSet<String>, BTreeMap<String, String>);
+fn squash_proofs(
+    tips: &[&str],
+    target: &str,
+    progress: &Progress,
+    virtual_enabled: bool,
+) -> Result<SquashProofs, String> {
     // Bound argv size and the number of tree diffs retained at once. All reuse is
     // scoped to this run and immutable object IDs, never branch names or refs.
     const BATCH_SIZE: usize = 128;
@@ -513,7 +525,7 @@ fn squash_included(
         }
     }
     if bases.is_empty() {
-        return Ok(BTreeSet::new());
+        return Ok((BTreeSet::new(), BTreeMap::new()));
     }
     let commits: BTreeSet<_> = bases
         .iter()
@@ -538,6 +550,8 @@ fn squash_included(
         );
     }
     let mut included = BTreeSet::new();
+    let mut virtual_proofs = BTreeMap::new();
+    let mut checker = virtual_merge::Checker::new();
     let mut reachable = None;
     let branches: Vec<_> = bases.iter().collect();
     for chunk in branches.chunks(BATCH_SIZE) {
@@ -589,12 +603,13 @@ fn squash_included(
                 pending.entry(base.as_str()).or_default().push(tip.as_str());
             }
         }
+        let mut virtual_histories = BTreeMap::new();
         for (base, mut tips) in pending {
             let range = format!("{base}..{target}");
             let output = git_text(
                 &[
                     "rev-list",
-                    "--format=%T",
+                    "--format=%H %P %T",
                     "--no-commit-header",
                     "--first-parent",
                     "--ancestry-path",
@@ -603,16 +618,23 @@ fn squash_included(
                 ],
                 progress,
             )?;
+            let commits = virtual_merge::parse_history(&output)?;
             let mut history = BTreeSet::new();
             let mut oldest = None;
-            for tree in output.lines() {
-                if !valid_oid(tree) {
-                    return Err("cannot parse historical tree IDs".into());
-                }
-                oldest = Some(tree);
+            for commit in &commits {
+                let tree = commit.tree.as_str();
+                oldest = Some(tree.to_owned());
                 if tree != trees[target] && tree != trees[base] {
                     history.insert(tree.to_owned());
                 }
+            }
+            if virtual_enabled
+                && (commits.iter().any(|commit| commit.tree != trees[base])
+                    || commits.last().is_some_and(|commit| commit.parent != base))
+            {
+                // Keep every first-parent commit, including the latest and
+                // states equal to base, for the virtual proof's parent delta.
+                virtual_histories.insert(base, commits);
             }
             if history.is_empty() {
                 continue;
@@ -628,7 +650,7 @@ fn squash_included(
             if history.len() > BATCH_SIZE {
                 // Try the oldest eligible state before comparing a large batch.
                 // This often finds integrations followed by unrelated changes.
-                if let Some(tree) = oldest.filter(|tree| history.contains(*tree)) {
+                if let Some(tree) = oldest.as_deref().filter(|tree| history.contains(*tree)) {
                     let pair = (trees[base].clone(), tree.to_owned());
                     let snapshots = tree_changes(&BTreeSet::from([pair.clone()]), progress)?;
                     let snapshot = &snapshots[&pair];
@@ -707,8 +729,70 @@ fn squash_included(
                 }
             }
         }
+        for (base, history) in virtual_histories {
+            let unresolved: Vec<_> = chunk
+                .iter()
+                .filter(|(tip, ancestor)| {
+                    ancestor.as_str() == base
+                        && !included.contains(*tip)
+                        && trees[tip.as_str()] != trees[base]
+                })
+                .map(|(tip, _)| tip.as_str())
+                .collect();
+            let missing: BTreeSet<_> = unresolved
+                .iter()
+                .map(|tip| (trees[base].clone(), trees[*tip].clone()))
+                .filter(|pair| !diffs.contains_key(pair))
+                .collect();
+            if !missing.is_empty() {
+                diffs.extend(tree_changes(&missing, progress)?);
+            }
+            // On a contiguous first-parent range, each parent descends from
+            // the unique common base. With rename inference and custom merge
+            // drivers disabled, a newly added file must retain its blob (or
+            // conflict). A blob absent from every reachable historical tree
+            // therefore cannot establish full inclusion. Do not apply this
+            // filter to modified files: these may produce synthesized blobs.
+            let contiguous = history.last().is_some_and(|m| m.parent == base)
+                && history.windows(2).all(|pair| pair[0].parent == pair[1].oid);
+            let paths = unresolved
+                .iter()
+                .filter(|tip| {
+                    let Some(objects) = reachable.as_ref().filter(|_| contiguous) else {
+                        return true;
+                    };
+                    !diffs[&(trees[base].clone(), trees[**tip].clone())]
+                        .values()
+                        .any(|change| {
+                            let fields: Vec<_> = change.split(|b| *b == b' ').collect();
+                            fields.len() == 5
+                                && fields[0] == b":000000"
+                                && fields[1] != b"160000"
+                                && std::str::from_utf8(fields[3])
+                                    .is_ok_and(|oid| valid_oid(oid) && !objects.contains(oid))
+                        })
+                })
+                .map(|tip| {
+                    (
+                        (*tip).to_owned(),
+                        diffs[&(trees[base].clone(), trees[*tip].clone())]
+                            .keys()
+                            .cloned()
+                            .collect(),
+                    )
+                })
+                .collect();
+            virtual_proofs.extend(checker.prove(
+                base,
+                &trees[base],
+                &history,
+                &paths,
+                &diffs,
+                progress,
+            )?);
+        }
     }
-    Ok(included)
+    Ok((included, virtual_proofs))
 }
 
 fn branch_snapshot(
@@ -830,7 +914,12 @@ fn inspect_branches(progress: &Progress, report: &mut RunReport) -> Result<Vec<B
         .filter(|(name, _)| *name != &remote.branch && !merged.contains_key(*name))
         .map(|(_, branch)| branch.oid.as_str())
         .collect();
-    let included = squash_included(&tips.into_iter().collect::<Vec<_>>(), &remote.oid, progress)?;
+    let (included, virtuals) = squash_proofs(
+        &tips.into_iter().collect::<Vec<_>>(),
+        &remote.oid,
+        progress,
+        true,
+    )?;
     let mut candidates = Vec::new();
     for (name, branch) in initial {
         let reason = if name == remote.branch {
@@ -841,10 +930,15 @@ fn inspect_branches(progress: &Progress, report: &mut RunReport) -> Result<Vec<B
                 .unwrap_or(ReasonCode::Merged)
         } else if included.contains(&branch.oid) {
             ReasonCode::SquashIncluded
+        } else if virtuals.contains_key(&branch.oid) {
+            ReasonCode::VirtualMergeIncluded
         } else {
             ReasonCode::NotMerged
         };
-        let decision = Decision::new(branch.target(), reason);
+        let mut decision = Decision::new(branch.target(), reason);
+        if reason == ReasonCode::VirtualMergeIncluded {
+            decision.detail = Some(format!("first-parent commit {}", virtuals[&branch.oid]));
+        }
         if decision.is_deletable() {
             candidates.push(branch);
         }
@@ -961,7 +1055,8 @@ fn execute_branch_batch(
             record_outcome(&mut report.results, &decision.target, Outcome::Skipped);
             continue;
         }
-        decision.revise(decision.reason);
+        // The same immutable tip still has its original inclusion proof.
+        decision.inspected_at = std::time::SystemTime::now();
         if dry_run {
             progress.suspend();
             record_outcome(&mut report.results, &decision.target, Outcome::Candidate);

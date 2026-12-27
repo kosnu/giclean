@@ -67,7 +67,7 @@ OID は Git の object format に従います（長さを SHA-1 に固定しな�
 
 ## reason code
 
-削除可能: `merged`, `squash_included`, `inactive_merged`。
+削除可能: `merged`, `squash_included`, `virtual_merge_included`, `inactive_merged`。
 
 保護: `protected_branch`, `branch_in_use`, `symbolic_branch`, `default_branch`, `not_merged`, `main_worktree`, `unborn_head`, `detached_head`, `bare_worktree`, `locked_worktree`, `prunable_worktree`, `current_worktree`, `git_operation`, `index_flags`, `local_changes`, `waiting_period`, `recent_activity`。
 

@@ -10,6 +10,9 @@ fn reason_text(reason: ReasonCode) -> &'static str {
         ReasonCode::SquashIncluded => {
             "all changed paths match at one point in default-branch history"
         }
+        ReasonCode::VirtualMergeIncluded => {
+            "clean virtual merge exactly matches a historical first-parent tree"
+        }
         ReasonCode::InactiveMerged => {
             "verified PR merge and subsequent activity are older than the waiting period"
         }
@@ -17,7 +20,9 @@ fn reason_text(reason: ReasonCode) -> &'static str {
         ReasonCode::BranchInUse => "branch is checked out in a worktree",
         ReasonCode::SymbolicBranch => "symbolic branch reference",
         ReasonCode::DefaultBranch => "origin's default branch",
-        ReasonCode::NotMerged => "neither ancestry nor exact changed-path inclusion was verified",
+        ReasonCode::NotMerged => {
+            "neither ancestry nor exact changed-path or virtual-merge inclusion was verified"
+        }
         ReasonCode::MainWorktree => "primary worktree",
         ReasonCode::UnbornHead => "worktree has an unborn HEAD",
         ReasonCode::DetachedHead => "worktree has a detached HEAD",
