@@ -1,6 +1,6 @@
 # JSON 出力（schema version 1）
 
-`br`、`wt`、`wt prune`、`batch br`、`batch wt`、`repos` で `--format json` を指定できます。省略時と `--format text` は従来のテキスト出力です。追加の実行時依存はありません。
+`br`、`wt`、`wt prune`、`batch br`、`batch wt`、`repos` で `--format json` を指定できます。`--format text` は従来のテキスト出力です。省略時は [設定ファイル](configuration.md) の `format` を使用し、未設定なら `text` です。明示した CLI の値が優先されます。help・version・対話選択・個別確認には設定を適用しません。追加の実行時依存はありません。
 
 ```sh
 giclean br --dry-run --format json

@@ -473,3 +473,98 @@ fn repos_json_reports_discovery_and_partial_failure_without_mutation() {
         assert!(output.stdout.is_empty());
     }
 }
+
+#[test]
+fn configured_format_is_shared_by_every_command_and_cli_can_override_it() {
+    let repo = Repo::new();
+    repo.git(&["branch", "merged"]);
+    let before = repo.git(&["show-ref"]);
+    let dir = repo.root.join(".config/giclean");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.toml");
+    fs::write(&path, "format = \"json\"\n").unwrap();
+    for (args, command) in [
+        (&["br", "--dry-run"][..], "br"),
+        (&["wt", "-d", "3", "--dry-run"], "wt"),
+        (&["wt", "prune", "-d", "3", "--dry-run"], "wt prune"),
+        (&["wt-prune", "-d", "3", "--dry-run"], "wt prune"),
+        (&["repos", "--max-depth", "0"], "repos"),
+        (
+            &["batch", "br", "--max-depth", "0", "--dry-run"],
+            "batch br",
+        ),
+        (
+            &["batch", "wt", "-d", "3", "--max-depth", "0", "--dry-run"],
+            "batch wt",
+        ),
+    ] {
+        let output = checked(repo.cli().args(args));
+        let doc = json_support::parse(&output.stdout);
+        assert_eq!(doc.get("command").string(), command);
+        assert_eq!(doc.get("success"), &json_support::Json::Bool(true));
+        let explicit = checked(repo.cli().args(args).args(["--format", "text"]));
+        let default_text = checked(repo.cli().arg("--no-config").args(args));
+        assert_eq!(explicit.stdout, default_text.stdout, "{command}");
+    }
+    for args in [
+        &["br", "--help"][..],
+        &["br", "-h"],
+        &["repos", "-h"],
+        &["wt", "--help"],
+        &["wt", "prune", "--help"],
+        &["batch"],
+        &["batch", "wt", "--help"],
+        &["--version"],
+    ] {
+        let output = checked(repo.cli().args(args));
+        assert_eq!(
+            output.stdout,
+            checked(repo.cli().arg("--no-config").args(args)).stdout
+        );
+    }
+    for args in [
+        &["br", "--interactive"][..],
+        &["wt", "-d", "3", "--interactive"],
+        &["br", "--review-retained", "merged", "--dry-run"],
+        &["wt", "-d", "3", "--review-retained", "missing", "--dry-run"],
+        &[
+            "wt",
+            "prune",
+            "-d",
+            "3",
+            "--review-retained",
+            "missing",
+            "--dry-run",
+        ],
+    ] {
+        let output = repo.run(args);
+        let baseline = repo.cli().arg("--no-config").args(args).output().unwrap();
+        assert_eq!(output.status.code(), baseline.status.code(), "{args:?}");
+        assert_eq!(output.stdout, baseline.stdout, "{args:?}");
+        assert_eq!(output.stderr, baseline.stderr, "{args:?}");
+    }
+    // Explicit config replaces the standard one, including format. CLI wins again.
+    let alternate = repo.root.join("other.toml");
+    fs::write(&alternate, "format = \"text\"\n").unwrap();
+    let result = checked(
+        repo.cli()
+            .arg("--config")
+            .arg(&alternate)
+            .args(["br", "--dry-run"]),
+    );
+    assert_eq!(text(&result.stdout), "candidate: merged");
+    let result = checked(repo.cli().arg("--config").arg(&alternate).args([
+        "br",
+        "--dry-run",
+        "--format",
+        "json",
+    ]));
+    assert_eq!(
+        json_support::parse(&result.stdout).get("command").string(),
+        "br"
+    );
+    fs::write(&path, "format = \"xml\"\n").unwrap();
+    let invalid = repo.run(&["br", "--format", "text"]);
+    assert_eq!(invalid.status.code(), Some(2));
+    assert_eq!(repo.git(&["show-ref"]), before);
+}

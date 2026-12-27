@@ -96,4 +96,4 @@ bareリポジトリは `bare:` として表示し、その内部は探索しま�
 実行履歴は opt-in です。[保存方針と復旧の限界](docs/audit-history.md)を参照してください。
 ## 設定ファイル
 
-探索パス・除外・待機時間の既定値と ignored 許可リストは[設定ファイル](docs/configuration.md)を参照してください。
+探索パス・除外・待機時間・出力形式の既定値と ignored 許可リストは[設定ファイル](docs/configuration.md)を参照してください。
