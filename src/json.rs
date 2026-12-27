@@ -129,7 +129,7 @@ fn optional_string(out: &mut impl Write, value: Option<&str>) -> io::Result<()> 
     }
 }
 
-fn string(out: &mut impl Write, value: &str) -> io::Result<()> {
+pub(crate) fn string(out: &mut impl Write, value: &str) -> io::Result<()> {
     write!(out, "\"")?;
     for character in value.chars() {
         match character {

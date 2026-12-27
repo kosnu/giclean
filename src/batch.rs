@@ -16,6 +16,7 @@ Options:
   --max-depth N      Search depth from each root (default: 3)
   --exclude NAME     Skip directories with this exact basename (repeatable)
   --explain          Include existing cleanup explanations
+  --format text|json Output grouped text or JSON (JSON for wt only)
   --days N, --hours N Worktree age options (wt only)
   --include-detached Check detached HEAD merge evidence (wt only)
   --help             Show help
@@ -25,12 +26,13 @@ Defaults to the current directory. Symlinks are not followed. Bare repositories
 are skipped. Each repository uses the existing br/wt safety checks, including
 reinspection before deletion, and no automatic fetch. Failures do not stop
 other repositories; any discovery or cleanup failure gives exit status 1.
-Output is grouped by repository; batch currently supports text output only.
+Output is grouped by repository.
 ";
 
 struct Options {
     discovery: DiscoveryOptions,
     cleanup: Vec<OsString>,
+    json: bool,
 }
 
 pub fn hook(args: &[OsString]) -> Option<ExitCode> {
@@ -70,6 +72,8 @@ fn parse(args: &[OsString]) -> Result<Options, String> {
     let mut max_depth = 3;
     let mut depth_seen = false;
     let mut mode = None;
+    let mut format_seen = false;
+    let mut json = false;
     let mut args = args[1..].iter();
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -105,8 +109,14 @@ fn parse(args: &[OsString]) -> Result<Options, String> {
                 excludes.push(name.clone());
             }
             Some("--format") => {
-                if args.next().is_none_or(|value| value != "text") {
-                    return Err("batch currently supports --format text only".into());
+                if format_seen {
+                    return Err("specify --format only once".into());
+                }
+                format_seen = true;
+                match args.next().and_then(|value| value.to_str()) {
+                    Some("text") => {}
+                    Some("json") if cleanup[0] == "wt" => json = true,
+                    _ => return Err("batch supports --format text or --format json for wt".into()),
                 }
             }
             Some("--include-detached") if cleanup[0] == "wt" => cleanup.push(arg.clone()),
@@ -128,6 +138,9 @@ fn parse(args: &[OsString]) -> Result<Options, String> {
     if mode.ok_or("specify --dry-run to preview or --execute to delete")? {
         cleanup.push("--dry-run".into());
     }
+    if json {
+        cleanup.extend(["--format".into(), "json".into()]);
+    }
     // Validate every cleanup argument before any repository can be changed.
     crate::parse_options(cleanup.clone().into_iter())?;
     if roots.is_empty() {
@@ -140,6 +153,7 @@ fn parse(args: &[OsString]) -> Result<Options, String> {
             excludes,
         },
         cleanup,
+        json,
     })
 }
 
@@ -196,6 +210,7 @@ fn run(options: Options) -> Result<ExitCode, String> {
     let executable = std::env::current_exe().map_err(|e| e.to_string())?;
     let stdout = io::stdout();
     let mut out = stdout.lock();
+    let mut json_entries = Vec::new();
     for error in discovered.errors {
         eprintln!("giclean batch: {:?}: {}", error.path, error.message);
     }
@@ -208,9 +223,15 @@ fn run(options: Options) -> Result<ExitCode, String> {
             repository.path = launch.path.clone();
             repository.bare = false;
         }
-        writeln!(out, "== Repository {:?} ==", repository.path).map_err(|e| e.to_string())?;
+        if !options.json {
+            writeln!(out, "== Repository {:?} ==", repository.path).map_err(|e| e.to_string())?;
+        }
         if repository.bare {
-            writeln!(out, "Skipped: bare repository").map_err(|e| e.to_string())?;
+            if options.json {
+                json_entries.push((repository.path.clone(), "skipped", None));
+            } else {
+                writeln!(out, "Skipped: bare repository").map_err(|e| e.to_string())?;
+            }
             skipped += 1;
             continue;
         }
@@ -226,6 +247,9 @@ fn run(options: Options) -> Result<ExitCode, String> {
         {
             failed = true;
             unsuccessful += 1;
+            if options.json {
+                json_entries.push((repository.path.clone(), "failed", None));
+            }
             eprintln!(
                 "giclean batch: {:?}: repository identity changed or could not be rechecked",
                 repository.path
@@ -233,13 +257,43 @@ fn run(options: Options) -> Result<ExitCode, String> {
             continue;
         }
         out.flush().map_err(|e| e.to_string())?;
-        let status = Command::new(&executable)
+        let mut command = Command::new(&executable);
+        command
             .args(&options.cleanup)
             .current_dir(&repository.path)
             .stdin(Stdio::inherit())
-            .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit())
-            .status();
+            .stderr(Stdio::inherit());
+        if options.json {
+            // Child is this exact executable, using its existing JSON renderer.
+            // Keep the report intact; a failed/killed child without a completed
+            // document is represented by null, not spliced into the parent JSON.
+            let (success, report) = match command.stdout(Stdio::piped()).output() {
+                Ok(result) => {
+                    let report = if matches!(result.status.code(), Some(0 | 1)) {
+                        String::from_utf8(result.stdout).ok().filter(|text| {
+                            text.trim().starts_with('{') && text.trim().ends_with('}')
+                        })
+                    } else {
+                        None
+                    };
+                    (result.status.success() && report.is_some(), report)
+                }
+                Err(_) => (false, None),
+            };
+            if success {
+                succeeded += 1;
+            } else {
+                failed = true;
+                unsuccessful += 1;
+            }
+            json_entries.push((
+                repository.path,
+                if success { "succeeded" } else { "failed" },
+                report,
+            ));
+            continue;
+        }
+        let status = command.stdout(Stdio::inherit()).status();
         match status {
             Ok(status) if status.success() => succeeded += 1,
             result => {
@@ -258,11 +312,25 @@ fn run(options: Options) -> Result<ExitCode, String> {
             }
         }
     }
-    writeln!(
-        out,
-        "Batch summary: {succeeded} succeeded, {unsuccessful} failed, {skipped} skipped, {discovery_errors} discovery errors"
-    )
-    .map_err(|e| e.to_string())?;
+    if options.json {
+        write!(out, "{{\"schema_version\":1,\"command\":\"batch wt\",\"dry_run\":{},\"success\":{},\"repositories\":[", options.cleanup.iter().any(|arg| arg == "--dry-run"), !failed).map_err(|e| e.to_string())?;
+        for (i, (path, outcome, report)) in json_entries.iter().enumerate() {
+            if i > 0 {
+                write!(out, ",").map_err(|e| e.to_string())?;
+            }
+            write!(out, "{{\"path\":").map_err(|e| e.to_string())?;
+            crate::json::string(&mut out, &path.to_string_lossy()).map_err(|e| e.to_string())?;
+            write!(
+                out,
+                ",\"outcome\":\"{outcome}\",\"report\":{}}}",
+                report.as_deref().map(str::trim).unwrap_or("null")
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        writeln!(out, "],\"summary\":{{\"succeeded\":{succeeded},\"failed\":{unsuccessful},\"skipped\":{skipped},\"discovery_errors\":{discovery_errors}}}}}").map_err(|e| e.to_string())?;
+    } else {
+        writeln!(out, "Batch summary: {succeeded} succeeded, {unsuccessful} failed, {skipped} skipped, {discovery_errors} discovery errors").map_err(|e| e.to_string())?;
+    }
     Ok(if failed {
         ExitCode::FAILURE
     } else {
