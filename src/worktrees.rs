@@ -15,7 +15,7 @@ use crate::{Action, git, git_command_text, git_text, progress::Progress, valid_o
 pub const HELP: &str = "giclean wt — Delete inactive merged worktrees
 
 Usage: giclean wt (-d <days> | -h <hours>) [--dry-run] [--explain] [--include-detached] [--format text|json]
-                  [--allow-ignored <path>]... [--ignored-policy <file>]
+                  [--allow-ignored <path>]... [--ignored-policy <file> | --no-ignored-policy]
 
 Subcommands:
   prune  Remove stale registrations only, not worktree directories or branches
@@ -30,7 +30,8 @@ Options:
   --allow-ignored <path>
                       Permit this regenerable ignored path (repeatable)
   --ignored-policy <file>
-                      Explicit regenerable and same-as-main path list
+                      Override the user ignored policy file
+  --no-ignored-policy  Skip the default user ignored policy file
   --explain           Explain decisions, including kept worktrees
   --include-detached  Check detached HEADs using verified PR merge evidence
   --help              Show help (-h means hours for wt)
@@ -39,6 +40,7 @@ Requires a GitHub origin and authenticated GitHub CLI (gh).
 Uses PR merge time, verifies inclusion with Git, and keeps branches.
 Protects main/current/locked worktrees and worktrees with local files or changes.
 Deletes without confirmation unless --interactive is used.
+Loads $XDG_CONFIG_HOME/giclean/ignored.conf or ~/.config/giclean/ignored.conf if present.
 Use --dry-run --explain to preview with reasons.
 Does not fetch automatically.
 ";
@@ -76,12 +78,16 @@ pub fn parse_args(args: &[OsString]) -> Result<Action, String> {
             allow_ignored.push(path);
             continue;
         }
-        if option == "--ignored-policy" {
+        if option == "--ignored-policy" || option == "--no-ignored-policy" {
             if ignored_policy.is_some() {
-                return Err("specify --ignored-policy only once".into());
+                return Err("specify --ignored-policy or --no-ignored-policy only once".into());
             }
-            let value = args.next().ok_or("--ignored-policy requires a file")?;
-            ignored_policy = Some(ignored::Policy::load(Path::new(value))?);
+            ignored_policy = Some(if option == "--no-ignored-policy" {
+                ignored::Policy::default()
+            } else {
+                let value = args.next().ok_or("--ignored-policy requires a file")?;
+                ignored::Policy::load(Path::new(value))?
+            });
             continue;
         }
         let unit =
@@ -96,25 +102,32 @@ pub fn parse_args(args: &[OsString]) -> Result<Action, String> {
         if age.is_some() {
             return Err("specify exactly one of --days or --hours".into());
         }
-        let seconds = args
-            .next()
-            .and_then(|value| value.to_str())
-            .filter(|value| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()))
-            .and_then(|value| value.parse::<u64>().ok())
-            .filter(|value| *value > 0)
-            .and_then(|value| value.checked_mul(unit))
-            .ok_or("days/hours must be a positive integer within range")?;
-        age = Some(Duration::from_secs(seconds));
+        age = Some(parse_age(args.next().map(OsString::as_os_str), unit)?);
     }
-    let mut ignored_policy = ignored_policy.unwrap_or_default();
+    let age = age.ok_or("specify --days or --hours")?;
+    let mut ignored_policy = match ignored_policy {
+        Some(policy) => policy,
+        None => ignored::Policy::load_default()?,
+    };
     ignored_policy.add_regenerable(allow_ignored);
     Ok(Action::Worktrees {
-        age: age.ok_or("specify --days or --hours")?,
+        age,
         ignored_policy,
         dry_run,
         explain,
         include_detached,
     })
+}
+
+pub(crate) fn parse_age(value: Option<&std::ffi::OsStr>, unit: u64) -> Result<Duration, String> {
+    let seconds = value
+        .and_then(|value| value.to_str())
+        .filter(|value| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|value| *value > 0)
+        .and_then(|value| value.checked_mul(unit))
+        .ok_or("days/hours must be a positive integer within range")?;
+    Ok(Duration::from_secs(seconds))
 }
 
 #[derive(Debug, PartialEq, Eq)]

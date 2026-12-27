@@ -44,7 +44,10 @@ impl Config {
                     } else {
                         "--hours"
                     };
-                    crate::worktrees::parse_args(&[flag.into(), value.into()])?;
+                    crate::worktrees::parse_age(
+                        Some(value.as_ref()),
+                        if flag == "--days" { 86400 } else { 3600 },
+                    )?;
                     config.age = Some((flag.into(), value.into()));
                 }
                 _ => return Err(invalid()),

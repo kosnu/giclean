@@ -141,6 +141,10 @@ fn parse(args: &[OsString]) -> Result<Options, String> {
     if json {
         cleanup.extend(["--format".into(), "json".into()]);
     }
+    // Batch retains its conservative policy across all discovered repositories.
+    if cleanup[0] == "wt" {
+        cleanup.push("--no-ignored-policy".into());
+    }
     // Validate every cleanup argument before any repository can be changed.
     crate::parse_options(cleanup.clone().into_iter())?;
     if roots.is_empty() {

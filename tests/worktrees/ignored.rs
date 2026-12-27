@@ -411,3 +411,115 @@ fn policy_and_standard_config_compose_without_implicit_permissions() {
     assert!(text(&preview.stdout).contains("candidate:"));
     assert!(tree.exists());
 }
+
+#[test]
+fn user_policy_applies_automatically_and_can_be_overridden_or_disabled() {
+    let (repo, tree, _) = copy_fixture();
+    let dir = repo.root.join(".config/giclean");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("ignored.conf"),
+        "regenerable=cache/generated\nsame-as-main=.env\n",
+    )
+    .unwrap();
+    let preview = checked(
+        repo.wt_cli()
+            .args(["wt", "-d", "3", "--dry-run", "--explain"]),
+    );
+    assert!(text(&preview.stdout).contains("candidate:"));
+    assert!(text(&preview.stdout).contains("same_as_main=1"));
+    for flag in ["--no-ignored-policy", "--ignored-policy"] {
+        let mut command = repo.wt_cli();
+        command.args(["wt", "-d", "3", "--dry-run", "--explain", flag]);
+        if flag == "--ignored-policy" {
+            command.arg(policy(&repo, "regenerable=cache/generated\n"));
+        }
+        let preview = checked(&mut command);
+        assert!(text(&preview.stdout).contains("local changes"));
+        assert!(!text(&preview.stdout).contains("candidate:"));
+    }
+    let result = checked(repo.wt_cli().args(["wt", "-d", "3"]));
+    assert!(text(&result.stdout).contains("deleted"));
+    assert!(!tree.exists());
+    assert_eq!(
+        fs::read(repo.work.join(".env")).unwrap(),
+        b"dummy-value\0\n"
+    );
+}
+
+#[test]
+fn xdg_policy_overrides_home_and_never_discovers_repository_policy() {
+    let (repo, tree, _) = copy_fixture();
+    let home = repo.root.join(".config/giclean");
+    let xdg = repo.root.join("custom-config");
+    let untrusted = repo.work.join(".config/giclean");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(xdg.join("giclean")).unwrap();
+    fs::create_dir_all(&untrusted).unwrap();
+    fs::write(
+        home.join("ignored.conf"),
+        "regenerable=cache/generated\nsame-as-main=.env\n",
+    )
+    .unwrap();
+    fs::write(
+        untrusted.join("ignored.conf"),
+        "regenerable=cache/generated\nsame-as-main=.env\n",
+    )
+    .unwrap();
+    fs::write(
+        xdg.join("giclean/ignored.conf"),
+        "regenerable=cache/generated\n",
+    )
+    .unwrap();
+    let preview = checked(repo.wt_cli().env("XDG_CONFIG_HOME", &xdg).args([
+        "wt",
+        "-d",
+        "3",
+        "--dry-run",
+        "--explain",
+    ]));
+    assert!(!text(&preview.stdout).contains("candidate:"));
+    fs::remove_file(home.join("ignored.conf")).unwrap();
+    let preview = checked(repo.wt_cli().env("XDG_CONFIG_HOME", ".config").args([
+        "wt",
+        "-d",
+        "3",
+        "--dry-run",
+        "--explain",
+    ]));
+    assert!(!text(&preview.stdout).contains("candidate:"));
+    assert!(tree.exists());
+}
+
+#[test]
+fn malformed_default_policy_fails_closed_and_does_not_affect_batch_or_help() {
+    let (repo, tree, _) = copy_fixture();
+    let dir = repo.root.join(".config/giclean");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("ignored.conf"), "unknown=cache\n").unwrap();
+    let output = repo.wt_cli().args(["wt", "-d", "3"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(tree.exists());
+    checked(repo.wt_cli().args(["wt", "--help"]));
+    let explicit = policy(&repo, "regenerable=cache/generated\nsame-as-main=.env\n");
+    let preview = checked(
+        repo.wt_cli()
+            .args(["wt", "-d", "3", "--dry-run", "--ignored-policy"])
+            .arg(explicit),
+    );
+    assert!(text(&preview.stdout).contains("candidate:"));
+    fs::write(
+        dir.join("ignored.conf"),
+        "regenerable=cache/generated\nsame-as-main=.env\n",
+    )
+    .unwrap();
+    checked(
+        repo.wt_cli()
+            .args(["batch", "wt", "-d", "3", "--execute"])
+            .arg(&repo.work),
+    );
+    assert!(
+        tree.exists(),
+        "batch must not apply ignored-file permissions implicitly"
+    );
+}

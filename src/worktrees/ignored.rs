@@ -1,4 +1,4 @@
-// Explicit opt-in only. Inspect collapsed ignored directories without following links.
+// User-configured opt-in only. Inspect collapsed ignored directories without following links.
 use std::fs::{self, File, Metadata};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -19,6 +19,34 @@ pub(super) fn relative_path(value: &std::ffi::OsStr) -> Option<PathBuf> {
 }
 
 impl Policy {
+    pub(super) fn load_default() -> Result<Self, String> {
+        // XDG config paths must be absolute; never discover repository-local policy.
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .filter(|path| path.is_absolute())
+                    .map(|path| path.join(".config"))
+            });
+        let Some(path) = base.map(|base| base.join("giclean/ignored.conf")) else {
+            return Ok(Self::default());
+        };
+        match fs::symlink_metadata(&path) {
+            Ok(_) => Self::load(&path),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                Ok(Self::default())
+            }
+            Err(_) => Err("cannot inspect default ignored policy".into()),
+        }
+    }
+
     pub(super) fn load(path: &Path) -> Result<Self, String> {
         if !fs::metadata(path).is_ok_and(|m| m.is_file()) {
             return Err("ignored policy must be a readable regular file".into());

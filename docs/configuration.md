@@ -1,7 +1,7 @@
 # 設定ファイル
 
 `giclean --config PATH <command> [options]` で明示したファイルだけを読みます。
-自動探索・リポジトリ内の設定の暗黙読込はしません。指定しなければ従来と同じ動作です。
+通常の既定値ファイルは自動探索しません。ignored 許可リストについては後述のユーザー設定を使います。リポジトリ内の設定は暗黙に読み込みません。
 ファイルがない、読み取れない、不正な設定がある場合は、Git の探索や削除を始めず終了コード 2 で失敗します。
 
 ```text
@@ -54,7 +54,7 @@ CLI に組み込み既定値と同じ値を指定した場合も、その明示�
 ## 安全性
 
 通常の `--config` は削除の許可ではありません。`--execute`、`--dry-run`、`--include-detached`、`--allow-ignored` は保存できません。
-ignored ファイルを許可するリストは別形式の [`--ignored-policy`](commands/wt.md#ignored-ファイルを許可する場合) で毎回明示してください。通常の設定からは適用しません。
+ignored ファイルを許可するリストは別形式の [`ignored.conf`](commands/wt.md#ignored-ファイルを許可する場合) で管理します。単体の `wt` は `$XDG_CONFIG_HOME/giclean/ignored.conf` または `~/.config/giclean/ignored.conf` があれば自動的に適用します。通常の `--config` からは適用しません。
 特に batch の実行モード、`wt prune` の待機時間と実行モードは引き続き毎回明示してください。
 `br` / `wt` の従来の確認なし削除は変わりません。候補確認には必ず `--dry-run --explain` を指定してください。
 `wt` は設定に待機時間があれば CLI で時間を指定せず実行できるため、設定内容を確認して使ってください。

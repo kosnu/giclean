@@ -154,6 +154,7 @@ impl Repo {
         isolated(&mut command)
             .current_dir(&self.work)
             .env("HOME", &self.root)
+            .env_remove("XDG_CONFIG_HOME")
             .env_remove("CODEX_HOME");
         command
     }
