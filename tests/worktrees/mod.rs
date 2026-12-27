@@ -1086,3 +1086,115 @@ fn individual_worktree_review_overrides_only_explicit_agent_uncertainty() {
         assert!(repo.exists("topic") && other.exists());
     }
 }
+
+fn stale_registration(repo: &Repo, name: &str, unique: bool) -> PathBuf {
+    let path = repo.root.join(name);
+    repo.git(&["worktree", "add", "--detach", path.to_str().unwrap()]);
+    if unique {
+        checked(repo.git_command().current_dir(&path).args([
+            "commit",
+            "--allow-empty",
+            "-m",
+            "unique",
+        ]));
+    }
+    fs::remove_dir_all(&path).unwrap();
+    let admin = repo.work.join(".git/worktrees").join(name);
+    age_directory(&admin);
+    admin
+}
+
+#[test]
+fn combined_worktree_cleanup_reports_and_processes_both_scopes() {
+    let repo = Repo::wt();
+    let (tip, merged, live) = repo.topic("topic", Some("merge"));
+    repo.pr(&tip, "topic", &merged, old_time());
+    let stale = stale_registration(&repo, "stale-safe", false);
+    let unique = stale_registration(&repo, "stale-unique", true);
+    // A directory without its registration marker can still contain data.
+    let leftover = repo.root.join("stale-safe");
+    fs::create_dir(&leftover).unwrap();
+    fs::write(leftover.join("keep"), "keep").unwrap();
+    let refs = repo.git(&["show-ref"]);
+    let preview = checked(
+        repo.wt_cli()
+            .args(["wt", "-d", "3", "--dry-run", "--format", "json"]),
+    );
+    let doc = json_support::parse(&preview.stdout);
+    let executions = doc.get("executions").array();
+    let registration = |name: &str| {
+        executions
+            .iter()
+            .find(|entry| {
+                entry.get("target").get("kind").string() == "registration"
+                    && entry.get("target").get("name").string() == name
+            })
+            .unwrap()
+    };
+    assert_eq!(
+        registration("stale-safe").get("outcome").string(),
+        "candidate"
+    );
+    assert_eq!(
+        registration("stale-unique").get("outcome").string(),
+        "skipped"
+    );
+    assert!(executions.iter().any(
+        |entry| entry.get("target").get("kind").string() == "worktree"
+            && entry.get("target").get("path").string() == live.to_str().unwrap()
+            && entry.get("outcome").string() == "candidate"
+    ));
+    assert!(live.exists() && stale.exists() && unique.exists());
+    let output = checked(
+        repo.wt_cli()
+            .args(["wt", "-d", "3", "--execute", "--format", "json"]),
+    );
+    let report = json_support::parse(&output.stdout);
+    assert!(report.get("executions").array().iter().any(|entry| {
+        entry.get("target").get("kind").string() == "registration"
+            && entry.get("target").get("name").string() == "stale-safe"
+            && entry.get("outcome").string() == "deleted"
+    }));
+    assert!(!live.exists() && !stale.exists() && unique.exists());
+    assert_eq!(fs::read_to_string(leftover.join("keep")).unwrap(), "keep");
+    assert_eq!(repo.git(&["show-ref"]), refs);
+}
+
+#[test]
+fn legacy_worktree_and_registration_only_scopes_remain_distinct() {
+    for registration_only in [false, true] {
+        let repo = Repo::wt();
+        let (tip, merged, live) = repo.topic("topic", Some("merge"));
+        repo.pr(&tip, "topic", &merged, old_time());
+        let stale = stale_registration(&repo, "stale-safe", false);
+        let config = repo.root.join(".config/giclean");
+        fs::create_dir_all(&config).unwrap();
+        fs::write(config.join("config.toml"), "wt-days = 3\n").unwrap();
+        if registration_only {
+            checked(repo.wt_cli().args(["wt", "prune", "--execute"]));
+            assert!(!stale.exists() && live.exists());
+        } else {
+            let preview = checked(repo.wt_cli().args(["wt", "--existing-only", "--dry-run"]));
+            assert!(!text(&preview.stdout).contains("registration"));
+            // Legacy wt using existing TOML is not permission to expand scope.
+            checked(repo.wt_cli().arg("wt"));
+            assert!(stale.exists() && !live.exists());
+        }
+    }
+}
+
+#[test]
+fn combined_cleanup_stops_before_live_deletion_on_structural_prune_failure() {
+    let repo = Repo::wt();
+    let (tip, merged, live) = repo.topic("topic", Some("merge"));
+    repo.pr(&tip, "topic", &merged, old_time());
+    let stale = stale_registration(&repo, "stale-safe", false);
+    fs::create_dir(repo.work.join(".git/worktrees/broken")).unwrap();
+    let output = repo
+        .wt_cli()
+        .args(["wt", "-d", "3", "--execute"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(stale.exists() && live.exists());
+}

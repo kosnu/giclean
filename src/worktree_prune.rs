@@ -1,9 +1,9 @@
-//! Registration-only cleanup. Default Git prune remains all-or-nothing; the
-//! explicit selective mode isolates verified metadata and never removes worktrees.
+//! Registration-only cleanup. Selective cleanup isolates verified metadata
+//! and never removes working directories. Strict mode stops on any retained registration.
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 mod review;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -11,13 +11,16 @@ use std::time::{Duration, SystemTime};
 
 const HELP: &str = "giclean wt prune — Remove stale Git worktree registrations only
 
-Usage: giclean wt prune (-d <days> | -h <hours>) (--dry-run | --execute) [--skip-retained] [--allow-squash-history-loss] [--review-retained NAME]
+Usage: giclean wt prune (-d <days> | -h <hours>) (--dry-run | --execute) [--all-or-nothing] [--allow-squash-history-loss] [--review-retained NAME]
 
   -d, --days <days>    Wait this many days since registration activity
   -h, --hours <hours>  Wait this many hours since registration activity
   --dry-run           Preview candidates without removing registrations
   --execute           Remove verified registrations (individual review requires confirmation)
-  --skip-retained     Skip unsafe/recent registrations; prune safe ones only
+  --all-or-nothing    Retain everything if any registration is retained
+  --skip-retained     Compatibility alias for the default selective behavior
+  --explain           Include additional verified registration facts
+  --format text|json  Select output format (default: text)
   --review-retained NAME  Review exactly one registration; confirm discard in terminal
   --allow-squash-history-loss
                       Permit detached registrations with fully integrated changes;
@@ -26,12 +29,12 @@ Usage: giclean wt prune (-d <days> | -h <hours>) (--dry-run | --execute) [--skip
 
 Deprecated alias: giclean wt-prune (warns on stderr).
 
-Requires an explicit positive age and mode. Does not delete worktree directories,
+Requires a positive age (CLI or config) and explicit mode. Does not delete worktree directories,
 branches, directly delete commit objects, fetch, or archive unreachable commits. Git's prunable signal
 is required. Age is the latest modification of registration metadata, not PR age.
-By default all prunable registrations must pass: one unsafe or recent registration
-blocks the entire operation. --skip-retained selects safe stale registrations
-only; skipped registrations and their reasons are reported. Structural uncertainty
+By default, safe stale registrations are selected independently; retained
+registrations and their reasons are reported. --all-or-nothing restores the
+previous all-or-nothing behavior. Structural uncertainty
 still stops everything. Unique history is retained unless explicitly allowed and
 verified against the latest origin default branch. Automatic cleanup retains staged changes and unique history outside HEAD ancestry.
 Unverifiable metadata remains protected. Individual review requires explicit confirmation. Stop other Git/worktree operations while executing; Git offers no atomic scoped prune API.
@@ -73,13 +76,25 @@ fn git(args: &[&str]) -> Result<String, String> {
 fn run(args: &[OsString]) -> Result<(), String> {
     let mut age = None;
     let mut execute = None;
-    let mut skip_retained = false;
+    let mut selection_mode = None;
+    let mut explain = false;
+    let mut format = None;
     let mut allow_squash = false;
     let mut review_name = None;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.to_str() {
-            Some("--skip-retained") if !skip_retained => skip_retained = true,
+            Some("--skip-retained" | "--all-or-nothing") if selection_mode.is_none() => {
+                selection_mode = Some(arg == "--skip-retained")
+            }
+            Some("--explain") if !explain => explain = true,
+            Some("--format") if format.is_none() => {
+                format = Some(match iter.next().and_then(|value| value.to_str()) {
+                    Some("text") => crate::OutputFormat::Text,
+                    Some("json") => crate::OutputFormat::Json,
+                    _ => return Err("--format requires text or json".into()),
+                });
+            }
             Some("--review-retained") if review_name.is_none() => {
                 review_name = Some(
                     iter.next()
@@ -99,15 +114,10 @@ fn run(args: &[OsString]) -> Result<(), String> {
                 } else {
                     3600
                 };
-                age = Some(Duration::from_secs(
-                    iter.next()
-                        .and_then(|v| v.to_str())
-                        .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
-                        .and_then(|v| v.parse::<u64>().ok())
-                        .filter(|v| *v > 0)
-                        .and_then(|v| v.checked_mul(unit))
-                        .ok_or("invalid positive age")?,
-                ));
+                age = Some(crate::worktrees::parse_age(
+                    iter.next().map(OsString::as_os_str),
+                    unit,
+                )?);
             }
             _ => return Err(HELP.into()),
         }
@@ -115,8 +125,11 @@ fn run(args: &[OsString]) -> Result<(), String> {
     let age = age.ok_or(HELP)?;
     let execute = execute.ok_or(HELP)?;
     if let Some(name) = review_name {
-        if skip_retained || allow_squash {
-            return Err("--review-retained cannot be combined with --skip-retained or --allow-squash-history-loss".into());
+        if format == Some(crate::OutputFormat::Json) {
+            return Err("individual review requires text output".into());
+        }
+        if selection_mode.is_some() || allow_squash {
+            return Err("--review-retained cannot be combined with selection mode or --allow-squash-history-loss".into());
         }
         if execute {
             crate::review::require_terminal()?;
@@ -124,115 +137,261 @@ fn run(args: &[OsString]) -> Result<(), String> {
         crate::review::require_repository_environment()?;
         return review::review_registration(&name, age, execute);
     }
-    if allow_squash {
-        // The shared br inclusion check must inspect the same repository and
-        // object store as the explicitly bound registration commands.
-        for var in [
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_COMMON_DIR",
-            "GIT_INDEX_FILE",
-            "GIT_OBJECT_DIRECTORY",
-            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-            "GIT_NAMESPACE",
-            "GIT_SHALLOW_FILE",
-            "GIT_GRAFT_FILE",
-            "GIT_CONFIG",
-            "GIT_CONFIG_COUNT",
-            "GIT_CONFIG_PARAMETERS",
-            "GIT_REPLACE_REF_BASE",
-        ] {
-            if std::env::var_os(var).is_some() {
-                return Err(format!(
-                    "unset {var} before allowing squash history loss; retained"
+    let skip_retained = selection_mode.unwrap_or(true);
+    let mut out = io::stdout().lock();
+    let mut report = crate::RunReport::default();
+    let cleanup =
+        |mut output: &mut dyn Write, report: &mut crate::RunReport| -> Result<ExitCode, String> {
+            let plan = Plan::prepare(age, execute, allow_squash, skip_retained)?;
+            plan.record(report, !execute);
+            plan.write(&mut output, execute, explain, true)?;
+            if execute {
+                let mut confirmed = BTreeSet::new();
+                let result = plan.execute(&mut output, &mut confirmed, true);
+                plan.record_execution(&confirmed, &result, report);
+                result?;
+            }
+            Ok(ExitCode::SUCCESS)
+        };
+    if format == Some(crate::OutputFormat::Json) {
+        let result = cleanup(&mut io::sink(), &mut report);
+        report.finish(&result);
+        crate::json_result(&mut out, "wt prune", !execute, &report, result).map(|_| ())
+    } else {
+        cleanup(&mut out, &mut report).map(|_| ())
+    }
+}
+
+/// Both cleanup entry points use the exact same registration snapshot and
+/// selective isolation. The combined command verifies this plan before any
+/// live worktree removal and never extends the selected registration set.
+pub(crate) struct Plan {
+    initial: Snapshot,
+    age: Duration,
+    allow_squash: bool,
+    skip_retained: bool,
+}
+impl Plan {
+    pub(crate) fn prepare(
+        age: Duration,
+        execute: bool,
+        allow_squash: bool,
+        skip_retained: bool,
+    ) -> Result<Self, String> {
+        if allow_squash {
+            crate::review::require_repository_environment()?;
+        }
+        let initial = inspect(age, execute, allow_squash)?;
+        Ok(Self {
+            initial,
+            age,
+            allow_squash,
+            skip_retained,
+        })
+    }
+
+    pub(crate) fn remove_stale_worktree_rows(&self, report: &mut crate::RunReport) {
+        let is_stale = |target: &crate::Target| matches!(target, crate::Target::Worktree { path, .. } if self.initial.registrations.values().any(|entry| matches!(&entry.target,crate::Target::Registration{path: p,..} if p==path)));
+        report
+            .decisions
+            .retain(|decision| !is_stale(&decision.target));
+        report.results.retain(|result| !is_stale(&result.target));
+    }
+
+    pub(crate) fn record(&self, report: &mut crate::RunReport, dry_run: bool) {
+        use crate::{Decision, Outcome, ReasonCode, record_outcome};
+        self.remove_stale_worktree_rows(report);
+        for (name, entry) in &self.initial.registrations {
+            let reason = if self.initial.retained.contains_key(name) {
+                ReasonCode::RegistrationRetained
+            } else if self.initial.losses.contains_key(name) {
+                ReasonCode::RegistrationSquashIncluded
+            } else {
+                ReasonCode::StaleRegistration
+            };
+            let mut decision = Decision::new(entry.target.clone(), reason);
+            decision.evidence.latest_activity = Some(entry.latest_activity);
+            decision.evidence.cutoff = SystemTime::now().checked_sub(self.age);
+            if let Some(reason) = self.initial.retained.get(name) {
+                decision.detail = Some(reason.clone());
+            }
+            if let Some(loss) = self.initial.losses.get(name) {
+                decision.detail = Some(format!(
+                    "WARNING: original history may become unreachable: {:?}",
+                    loss.commits
                 ));
             }
+            report.record(decision);
+            let outcome = if self.initial.retained.contains_key(name) {
+                Outcome::Skipped
+            } else if dry_run && (self.skip_retained || self.initial.retained.is_empty()) {
+                Outcome::Candidate
+            } else {
+                Outcome::NotAttempted
+            };
+            record_outcome(&mut report.results, &entry.target, outcome);
         }
     }
-    let initial = inspect(age, skip_retained, execute, allow_squash, !execute)?;
-    for (name, reason) in &initial.retained {
-        eprintln!(
-            "Retained registration {name}: {}",
-            reason.replace("; entire operation retained", "")
-        );
-    }
-    if !execute {
-        for name in initial.retained.keys() {
-            if let Ok(target) = review::review_target(&initial, name, age, false) {
-                eprintln!("  registration {name:?}: {}", target.1.description());
+
+    pub(crate) fn record_execution(
+        &self,
+        confirmed: &BTreeSet<String>,
+        result: &Result<(), String>,
+        report: &mut crate::RunReport,
+    ) {
+        for name in &self.initial.candidates {
+            let target = &self.initial.registrations[name].target;
+            let outcome = if confirmed.contains(name) {
+                crate::Outcome::Deleted
+            } else if result.is_err() {
+                crate::Outcome::Failed(
+                    "registration cleanup stopped; inspect recovery information".into(),
+                )
             } else {
-                eprintln!("  registration {name:?}: additional history/index checks not verified");
+                crate::Outcome::Skipped
+            };
+            crate::record_outcome(&mut report.results, target, outcome);
+        }
+    }
+
+    pub(crate) fn write(
+        &self,
+        out: &mut impl Write,
+        execute: bool,
+        explain: bool,
+        standalone: bool,
+    ) -> Result<(), String> {
+        let initial = &self.initial;
+        for (name, reason) in &initial.retained {
+            eprintln!(
+                "Retained registration {name}: {}",
+                reason.replace("; entire operation retained", "")
+            );
+        }
+        if !execute || explain {
+            for name in initial.retained.keys() {
+                if let Ok(target) = review::review_target(initial, name, self.age, false) {
+                    eprintln!("  registration {name:?}: {}", target.1.description());
+                } else {
+                    eprintln!(
+                        "  registration {name:?}: additional history/index checks not verified"
+                    );
+                }
             }
         }
-        if !skip_retained && !initial.retained.is_empty() {
+        if !self.skip_retained && !initial.retained.is_empty() {
             return Err("one or more registrations retained; entire operation retained".into());
         }
-    }
-    if initial.candidates.is_empty() {
-        println!("No stale registrations to prune.");
-        return Ok(());
-    }
-    for name in &initial.candidates {
-        println!(
-            "{} registration {name}",
-            if execute { "Candidate:" } else { "Would prune" }
-        );
-        if let Some(loss) = initial.losses.get(name) {
-            let (branch, oid) = initial
-                .remote
-                .as_ref()
-                .and_then(|remote| remote.as_ref().ok())
-                .ok_or("missing verified origin default branch")?;
-            println!(
-                "  Exact changed-path inclusion: origin/{branch} ({oid}), detached HEAD {}",
-                loss.head
-            );
-            println!(
-                "  WARNING: original history may become unreachable ({} commits):",
-                loss.commits.len()
-            );
-            for commit in &loss.commits {
-                println!("    {commit}");
+        if initial.candidates.is_empty() {
+            if standalone {
+                writeln!(out, "No stale registrations to prune.").map_err(|e| e.to_string())?;
+            }
+            return Ok(());
+        }
+        for name in &initial.candidates {
+            writeln!(
+                out,
+                "{} registration {name}{}",
+                if execute { "Candidate:" } else { "Would prune" },
+                if standalone {
+                    ""
+                } else {
+                    " (registration only)"
+                }
+            )
+            .map_err(|e| e.to_string())?;
+            if let Some(loss) = initial.losses.get(name) {
+                let (branch, oid) = initial
+                    .remote
+                    .as_ref()
+                    .and_then(|remote| remote.as_ref().ok())
+                    .ok_or("missing verified origin default branch")?;
+                writeln!(
+                    out,
+                    "  Exact changed-path inclusion: origin/{branch} ({oid}), detached HEAD {}",
+                    loss.head
+                )
+                .map_err(|e| e.to_string())?;
+                writeln!(
+                    out,
+                    "  WARNING: original history may become unreachable ({} commits):",
+                    loss.commits.len()
+                )
+                .map_err(|e| e.to_string())?;
+                for commit in &loss.commits {
+                    writeln!(out, "    {commit}").map_err(|e| e.to_string())?;
+                }
             }
         }
+        Ok(())
     }
-    if !execute {
-        return Ok(());
-    }
-    // Re-read *all* registrations and their contents, refs and Git's own prune
-    // preview, not just the selected entries, immediately before execution.
-    let current = inspect(age, skip_retained, true, allow_squash, false)?;
-    if initial != current {
-        return Err("repository changed during verification; nothing pruned".into());
-    }
-    if skip_retained {
-        selective_prune(&initial, age, allow_squash, false)?;
-    } else {
-        if !initial.losses.is_empty() {
-            // The extra remote proof is checked immediately before the
-            // repository-wide operation as well as in the inspection snapshot.
-            let progress = crate::Progress::start("Rechecking origin default branch...");
-            let head = crate::latest_remote_head(&progress)?;
-            progress.finish();
-            if initial.remote.as_ref().and_then(|r| r.as_ref().ok())
-                != Some(&(head.branch, head.oid))
-            {
-                return Err("origin default branch changed; nothing pruned".into());
-            }
+
+    pub(crate) fn execute(
+        &self,
+        out: &mut impl Write,
+        confirmed: &mut BTreeSet<String>,
+        standalone: bool,
+    ) -> Result<(), String> {
+        let initial = &self.initial;
+        if initial.candidates.is_empty() {
+            return Ok(());
         }
-        git(&["worktree", "prune", "--expire=now"])?;
+        if !self.skip_retained && !initial.retained.is_empty() {
+            return Err("one or more registrations retained; entire operation retained".into());
+        }
+        let current = inspect(self.age, true, self.allow_squash)?;
+        if *initial != current {
+            return Err("repository changed during verification; nothing pruned".into());
+        }
+        selective_prune(initial, self.age, self.allow_squash, false, confirmed)?;
+        let remaining = git(&["worktree", "list", "--porcelain", "-z"])?;
+        if remaining != initial.after_list {
+            return Err(
+                "post-prune registration list differs from expected; inspect repository".into(),
+            );
+        }
+        confirmed.extend(initial.candidates.iter().cloned());
+        writeln!(
+            out,
+            "Pruned {} stale registrations; {}",
+            initial.candidates.len(),
+            if standalone {
+                "no worktree directories removed."
+            } else {
+                "registration-only phase (worktree directories unchanged by prune)."
+            }
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
     }
-    let remaining = git(&["worktree", "list", "--porcelain", "-z"])?;
-    if remaining != initial.after_list {
-        return Err(
-            "post-prune registration list differs from expected; inspect repository".into(),
-        );
+}
+
+/// A no-op registration phase must not add a structural scan of every live
+/// index to ordinary wt previews. Git's two read-only inventories must agree
+/// there is nothing to prune; otherwise the full proof is required.
+pub(crate) fn has_prunable() -> Result<bool, String> {
+    let list = git(&["worktree", "list", "--porcelain", "-z"])?;
+    if list
+        .split('\0')
+        .any(|field| field == "prunable" || field.starts_with("prunable "))
+    {
+        return Ok(true);
     }
-    println!(
-        "Pruned {} stale registrations; no worktree directories removed.",
-        initial.candidates.len()
-    );
-    Ok(())
+    let output = command()
+        .env("LC_ALL", "C")
+        .args([
+            "worktree",
+            "prune",
+            "--dry-run",
+            "--verbose",
+            "--expire=now",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err("Git prune preview failed".into());
+    }
+    Ok(!output.stderr.is_empty() || !output.stdout.is_empty())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -277,6 +436,7 @@ fn selective_prune(
     age: Duration,
     allow_squash: bool,
     single_review: bool,
+    confirmed: &mut BTreeSet<String>,
 ) -> Result<(), String> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -358,6 +518,7 @@ fn selective_prune(
             }
             fs::remove_dir_all(quarantine.join(name)).map_err(|e| e.to_string())?;
             removed_names.insert(name.clone());
+            confirmed.insert(name.clone());
         }
         verify_parents(initial)?;
         if directory_identity(&quarantine)? != quarantine_identity {
@@ -380,7 +541,7 @@ fn verify_remaining(
     single_review: bool,
 ) -> Result<(), String> {
     verify_parents(initial)?;
-    let current = inspect(age, true, true, allow_squash, false)?;
+    let current = inspect(age, true, allow_squash)?;
     let expected_files: Vec<_> = initial
         .files
         .iter()
@@ -461,7 +622,13 @@ struct HistoryLoss {
 type OriginProof = Result<(String, String), String>;
 
 #[derive(PartialEq, Eq)]
+struct RegistrationInfo {
+    target: crate::Target,
+    latest_activity: SystemTime,
+}
+#[derive(PartialEq, Eq)]
 struct Snapshot {
+    registrations: BTreeMap<String, RegistrationInfo>,
     candidates: BTreeSet<String>,
     retained: BTreeMap<String, String>,
     losses: BTreeMap<String, HistoryLoss>,
@@ -477,13 +644,7 @@ struct Snapshot {
     preview: String,
 }
 
-fn inspect(
-    age: Duration,
-    skip_retained: bool,
-    keep_contents: bool,
-    allow_squash: bool,
-    collect_retained: bool,
-) -> Result<Snapshot, String> {
+fn inspect(age: Duration, keep_contents: bool, allow_squash: bool) -> Result<Snapshot, String> {
     let common = git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
     if git(&["rev-parse", "--is-shallow-repository"])?.trim() != "false"
         || Path::new(common.trim()).join("info/grafts").exists()
@@ -498,15 +659,12 @@ fn inspect(
     let remote = progress
         .as_ref()
         .map(|progress| crate::latest_remote_head(progress).map(|head| (head.branch, head.oid)));
-    let common_path = if skip_retained {
-        fs::canonicalize(common.trim()).map_err(|e| e.to_string())?
-    } else {
-        PathBuf::from(common.trim())
-    };
+    let common_path = fs::canonicalize(common.trim()).map_err(|e| e.to_string())?;
     let admin = common_path.join("worktrees");
     let list = git(&["worktree", "list", "--porcelain", "-z"])?;
     let refs = git(&["for-each-ref", "--format=%(refname)"])?;
     let mut result = Snapshot {
+        registrations: BTreeMap::new(),
         candidates: BTreeSet::new(),
         retained: BTreeMap::new(),
         losses: BTreeMap::new(),
@@ -521,7 +679,7 @@ fn inspect(
         after_list: String::new(),
         preview: String::new(),
     };
-    let mut stale_paths = BTreeSet::new();
+    let mut stale_paths = BTreeMap::new();
     for record in list.split_inclusive("\0\0") {
         let fields: Vec<_> = record.split('\0').filter(|s| !s.is_empty()).collect();
         let stale = fields
@@ -538,7 +696,18 @@ fn inspect(
                 .first()
                 .and_then(|s| s.strip_prefix("worktree "))
                 .ok_or("unverifiable worktree list")?;
-            stale_paths.insert(Path::new(path).join(".git"));
+            let oid = fields
+                .iter()
+                .find_map(|field| field.strip_prefix("HEAD "))
+                .filter(|oid| crate::valid_oid(oid))
+                .unwrap_or("")
+                .to_owned();
+            if stale_paths
+                .insert(Path::new(path).join(".git"), oid)
+                .is_some()
+            {
+                return Err("duplicate prunable worktree path; retained".into());
+            }
         }
     }
     if !admin.exists() {
@@ -548,22 +717,19 @@ fn inspect(
         result.after_list = list;
         return Ok(result);
     }
-    if skip_retained
-        && (!fs::symlink_metadata(&admin)
+    if !fs::symlink_metadata(&admin)
+        .map_err(|e| e.to_string())?
+        .is_dir()
+        || !fs::symlink_metadata(&result.common)
             .map_err(|e| e.to_string())?
             .is_dir()
-            || !fs::symlink_metadata(&result.common)
-                .map_err(|e| e.to_string())?
-                .is_dir())
     {
         return Err("non-directory registration parent; nothing pruned".into());
     }
-    if skip_retained {
-        result.parent_identities = Some((
-            directory_identity(&result.common)?,
-            directory_identity(&admin)?,
-        ));
-    }
+    result.parent_identities = Some((
+        directory_identity(&result.common)?,
+        directory_identity(&admin)?,
+    ));
     let mut selected_paths = BTreeSet::new();
     let mut dirs: Vec<_> = fs::read_dir(&admin)
         .map_err(|e| e.to_string())?
@@ -581,15 +747,12 @@ fn inspect(
             .map_err(|_| "non-UTF-8 registration")?;
         let gitdir = fs::read_to_string(path.join("gitdir"))
             .map_err(|_| "unreadable registration; entire operation retained")?;
-        if skip_retained {
-            let marker = Path::new(gitdir.trim_end_matches('\n'));
-            if !marker.is_absolute() || marker.file_name().is_none_or(|name| name != ".git") {
-                return Err(
-                    "invalid absolute registration marker; entire operation retained".into(),
-                );
-            }
+        let marker = Path::new(gitdir.trim_end_matches('\n'));
+        if !marker.is_absolute() || marker.file_name().is_none_or(|name| name != ".git") {
+            return Err("invalid absolute registration marker; entire operation retained".into());
         }
-        let is_stale = stale_paths.remove(Path::new(gitdir.trim_end_matches('\n')));
+        let stale_oid = stale_paths.remove(Path::new(gitdir.trim_end_matches('\n')));
+        let is_stale = stale_oid.is_some();
         // Even non-candidates must be accounted for in porcelain. Malformed
         // metadata can otherwise be removed by a repository-wide Git prune.
         if !is_stale {
@@ -606,6 +769,7 @@ fn inspect(
         }
         let start = result.files.len();
         collect(&path, &name, &mut result.files, keep_contents)?;
+        verify_common(&path, &result.common)?;
         if !is_stale {
             continue;
         }
@@ -614,12 +778,28 @@ fn inspect(
             .parent()
             .ok_or("invalid gitdir")?
             .to_owned();
+        let latest_activity = result.files[start..]
+            .iter()
+            .map(|(_, _, modified)| *modified)
+            .max()
+            .ok_or("missing registration activity")?;
+        result.registrations.insert(
+            name.clone(),
+            RegistrationInfo {
+                target: crate::Target::Registration {
+                    name: name.clone(),
+                    path: workpath.clone(),
+                    oid: stale_oid.ok_or("missing prunable identity")?,
+                },
+                latest_activity,
+            },
+        );
         let verification = if result.files[start..].iter().any(|(_, _, modified)| {
             now.duration_since(*modified)
                 .map_or(true, |elapsed| elapsed < age)
         }) {
             Err("younger than selected age; entire operation retained".into())
-        } else if (skip_retained || allow_squash) && !registration_missing(&workpath) {
+        } else if !registration_missing(&workpath) {
             Err("worktree registration marker or path cannot be verified stale; retained".into())
         } else {
             verify_commits(
@@ -627,6 +807,10 @@ fn inspect(
                 &result.common,
                 &result.refs,
                 result.remote.as_ref().zip(progress.as_ref()),
+                match &result.registrations[&name].target {
+                    crate::Target::Registration { oid, .. } => oid,
+                    _ => unreachable!(),
+                },
             )
         };
         match verification {
@@ -635,24 +819,19 @@ fn inspect(
             }
             Ok(None) => {}
             Err(error) => {
-                if skip_retained || collect_retained {
-                    result.retained.insert(name, error);
-                    continue;
-                }
-                return Err(format!("registration {name}: {error}"));
+                result.retained.insert(name, error);
+                continue;
             }
         }
         selected_paths.insert(workpath.clone());
-        if skip_retained {
-            result.targets.insert(
-                name.clone(),
-                Target {
-                    admin: path.clone(),
-                    workpath,
-                    identity: directory_identity(&path)?,
-                },
-            );
-        }
+        result.targets.insert(
+            name.clone(),
+            Target {
+                admin: path.clone(),
+                workpath,
+                identity: directory_identity(&path)?,
+            },
+        );
         result.candidates.insert(name);
     }
     if !stale_paths.is_empty() {
@@ -765,6 +944,7 @@ fn verify_commits(
     common: &Path,
     refs: &str,
     allow_squash: Option<(&OriginProof, &crate::Progress)>,
+    expected_head: &str,
 ) -> Result<Option<HistoryLoss>, String> {
     verify_metadata(path, false)?;
     // --git-dir alone does not override GIT_INDEX_FILE or GIT_COMMON_DIR.
@@ -779,6 +959,9 @@ fn verify_commits(
     }
     fs::File::open(&index).map_err(|_| "unreadable registration index; retained")?;
     let head = registration_git(path, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+    if !crate::valid_oid(expected_head) || head.trim() != expected_head {
+        return Err("registration HEAD does not match Git inventory; retained".into());
+    }
     registration_git(
         path,
         &["diff-index", "--cached", "--quiet", head.trim(), "--"],
@@ -867,6 +1050,22 @@ fn verify_commits(
         head: head.to_owned(),
         commits: lost,
     }))
+}
+
+/// A linked registration must point back to this repository before any Git
+/// command can load its configuration or interpret its index and refs.
+fn verify_common(path: &Path, expected: &Path) -> Result<(), String> {
+    let pointer =
+        fs::read_to_string(path.join("commondir")).map_err(|_| "unreadable commondir; retained")?;
+    let pointer = pointer.strip_suffix('\n').unwrap_or(&pointer);
+    if pointer.is_empty()
+        || pointer.contains(['\r', '\n'])
+        || fs::canonicalize(path.join(pointer)).map_err(|_| "unverifiable commondir; retained")?
+            != fs::canonicalize(expected).map_err(|_| "unverifiable repository common directory")?
+    {
+        return Err("registration common directory mismatch; entire operation retained".into());
+    }
+    Ok(())
 }
 
 fn verify_metadata(path: &Path, allow_merge: bool) -> Result<(), String> {

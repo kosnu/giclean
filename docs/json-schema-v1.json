@@ -19,7 +19,8 @@
     "command": {
       "enum": [
         "br",
-        "wt"
+        "wt",
+        "wt prune"
       ]
     },
     "dry_run": {
@@ -105,6 +106,29 @@
                 "string",
                 "null"
               ]
+            },
+            "oid": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "name",
+            "path",
+            "oid"
+          ],
+          "properties": {
+            "kind": {
+              "const": "registration"
+            },
+            "name": {
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
             },
             "oid": {
               "type": "string"

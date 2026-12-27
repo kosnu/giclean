@@ -1,11 +1,12 @@
 # JSON 出力（schema version 1）
 
-`br` と `wt` で `--format json` を指定できます。省略時と `--format text` は従来のテキスト出力です。追加の実行時依存はありません。
+`br`、`wt`、`wt prune` で `--format json` を指定できます。省略時と `--format text` は従来のテキスト出力です。追加の実行時依存はありません。
 
 ```sh
 giclean br --dry-run --format json
 giclean br --format json
 giclean wt -d 7 --dry-run --format json
+giclean wt prune -d 7 --dry-run --format json
 ```
 
 `--explain` と併用しても JSON には説明行を追加しません。判定理由は `decisions` で確認してください。
@@ -18,7 +19,7 @@ giclean wt -d 7 --dry-run --format json
 - 終了コード `1`: 照会・再検査の失敗、削除失敗、出力失敗など。
 - 終了コード `2`: 不正な引数。stdout は空で、stderr に説明を出します。
 
-`--format` は `br` / `wt` のオプションで、値は `text` / `json` のみです。重複指定・値の省略はエラーです。`--format json` と help の組み合わせも引数エラーです。help は `giclean br --help` / `giclean wt --help` で確認してください。グローバルな `--help` / `--version` は従来通りテキストです。
+`--format` は `br` / `wt` / `wt prune` のオプションで、値は `text` / `json` のみです。重複指定・値の省略はエラーです。`--format json` と help の組み合わせも引数エラーです。help は `giclean br --help` / `giclean wt --help` で確認してください。グローバルな `--help` / `--version` は従来通りテキストです。
 
 [機械可読スキーマ](json-schema-v1.json) も参照できます。
 
@@ -29,7 +30,7 @@ giclean wt -d 7 --dry-run --format json
 | フィールド | 型 | 意味 |
 | --- | --- | --- |
 | `schema_version` | integer | `1` |
-| `command` | string | `br` または `wt` |
+| `command` | string | `br`、`wt`、`wt prune` |
 | `dry_run` | boolean | 削除せず候補を確認したか |
 | `success` | boolean | cleanup 処理が成功したか。stdout 書き込み失敗は反映できない場合があります |
 | `decisions` | array | 各対象について最後に観測した判定 |
@@ -56,6 +57,7 @@ giclean wt -d 7 --dry-run --format json
 
 - branch: `{ "kind": "branch", "name": string, "oid": string }`
 - worktree: `{ "kind": "worktree", "path": string, "branch": string | null, "oid": string }`
+- registration: `{ "kind": "registration", "name": string, "path": string, "oid": string }`。統合 `wt --dry-run` / `wt --execute` と `wt prune` で出力される登録専用の対象です。パスは記録上の worktree パスで、実体を削除しません。OID が未検証の場合は空文字列。`latest_activity` は登録メタデータの更新時刻で、`merged_at` は `null` です。
 
 OID は Git の object format に従います（長さを SHA-1 に固定しないでください）。worktree の path は絶対パスです。文字列内の引用符・バックスラッシュ・制御文字は JSON escape されます。Git の一覧を UTF-8 として解釈できない場合は保守的に失敗し、非 UTF-8 名を勝手に置換して削除しません。
 
@@ -67,11 +69,11 @@ OID は Git の object format に従います（長さを SHA-1 に固定しな�
 
 ## reason code
 
-削除可能: `merged`, `squash_included`, `virtual_merge_included`, `inactive_merged`。
+削除可能: `merged`, `squash_included`, `virtual_merge_included`, `inactive_merged`, `stale_registration`, `registration_squash_included`。
 
 保護: `protected_branch`, `branch_in_use`, `symbolic_branch`, `default_branch`, `not_merged`, `main_worktree`, `unborn_head`, `detached_head`, `bare_worktree`, `locked_worktree`, `prunable_worktree`, `current_worktree`, `git_operation`, `index_flags`, `local_changes`, `waiting_period`, `recent_activity`。
 
-不明: `state_changed`, `target_missing`, `path_unavailable`, `no_verified_merge`, `inspection_failed`, `not_inspected`, `agent_unknown`。
+不明: `state_changed`, `target_missing`, `path_unavailable`, `no_verified_merge`, `inspection_failed`, `not_inspected`, `agent_unknown`, `registration_retained`。
 
 エージェントの live 参照による保護は `agent_active`、判定不能は `agent_unknown` です。Codex の観測結果は `detail` に `codex: active`、`codex: historical`、`codex: no_reference`、`codex: incomplete_coverage` などの固定分類で表示します。`no_reference` は Git 側の削除許可ではありません。対象範囲と制約は [Codex 保護](agents/codex.md)を参照してください。
 
@@ -79,7 +81,7 @@ OID は Git の object format に従います（長さを SHA-1 に固定しな�
 
 ## batch wt の JSON
 
-`giclean batch wt -d 3 --dry-run --format json` は `schema_version: 1`、`command: "batch wt"`、`dry_run`、`success`、`repositories`、`summary` を持つ JSON object を1個出力します。`repositories[]` は `path`、`outcome` (`succeeded` / `failed` / `skipped`)、`report` を持ちます。`report` は上記の `wt` の JSON object または起動・再確認失敗やスキップ時の `null` です。`summary` は `succeeded`、`failed`、`skipped`、`discovery_errors` の件数です。各 worktree の理由は `report.decisions`、実行結果は `report.executions` を参照してください。`batch br` はテキストのみです。
+`giclean batch wt -d 3 --dry-run --format json` は `schema_version: 1`、`command: "batch wt"`、`dry_run`、`success`、`repositories`、`summary` を持つ JSON object を1個出力します。`repositories[]` は `path`、`outcome` (`succeeded` / `failed` / `skipped`)、`report` を持ちます。`report` は上記の `wt` の JSON object または起動・再確認失敗やスキップ時の `null` です。`summary` は `succeeded`、`failed`、`skipped`、`discovery_errors` の件数です。各 worktree の理由は `report.decisions`、実行結果は `report.executions` を参照してください。`batch wt` は実体ありのみ、`batch br` はテキストのみです。従来の型だけを処理するクライアントは `wt --existing-only --dry-run --format json` を指定できます。
 
 ## 互換性方針
 

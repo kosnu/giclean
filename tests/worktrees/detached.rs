@@ -277,3 +277,32 @@ fn detached_with_allowed_generated_paths_still_retains_unsafe_trees() {
         assert!(tree.exists(), "{protection}");
     }
 }
+
+#[test]
+fn configured_detached_inclusion_can_be_overridden_per_invocation() {
+    let repo = Repo::wt();
+    let (tip, merged, tree) = repo.topic("topic", Some("merge"));
+    detach(&repo, &tree);
+    repo.pr(&tip, "topic", &merged, old_time());
+    let config = repo.root.join(".config/giclean");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        "wt-days=3\ninclude-detached=true\n",
+    )
+    .unwrap();
+    let preview = checked(repo.wt_cli().args(["wt", "--dry-run"]));
+    assert!(text(&preview.stdout).contains("candidate:"));
+    let opt_out = checked(
+        repo.wt_cli()
+            .args(["wt", "--dry-run", "--no-include-detached"]),
+    );
+    assert!(!text(&opt_out.stdout).contains("candidate:"));
+    assert!(tree.exists());
+    let batch =
+        checked(
+            repo.wt_cli()
+                .args(["batch", "wt", "--dry-run", repo.work.to_str().unwrap()]),
+        );
+    assert!(text(&batch.stdout).contains("candidate:"));
+}

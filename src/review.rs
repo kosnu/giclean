@@ -41,6 +41,24 @@ pub fn hook(
         if format != OutputFormat::Text {
             return Err("--review-retained requires text output".into());
         }
+        // The individual review command chooses its target explicitly; combined
+        // execution is never a valid way to invoke it.
+        if matches!(
+            &action,
+            Action::Worktrees {
+                combined: true,
+                dry_run: false,
+                ..
+            } | Action::Worktrees {
+                allow_squash: true,
+                ..
+            }
+        ) {
+            return Err(
+                "--review-retained cannot be combined with --execute; confirmation is individual"
+                    .into(),
+            );
+        }
         let dry_run = match action {
             Action::Branches { dry_run, .. } | Action::Worktrees { dry_run, .. } => dry_run,
             _ => return Err("expected br or wt".into()),

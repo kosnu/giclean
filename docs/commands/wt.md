@@ -1,27 +1,32 @@
-# wt: マージ済みの worktree を整理する
+# wt: worktree と消失した登録を整理する
 
-GitHub の PR が `origin` の既定ブランチに取り込まれ、指定時間以上更新されていない linked worktree を削除します。**worktree のディレクトリと登録は消えますが、ブランチは残ります。**
+`wt` はworktreeの整理全体の入口です。実体のある worktree は GitHub の PR と活動から判断し、消失登録は Git の登録情報から判断します。**実体がある場合はディレクトリと登録が消え、消失登録は登録情報だけが消えます。ブランチは残ります。**
 
 ```sh
-giclean wt -d 3 --dry-run --explain  # 候補と、残す理由を確認
-giclean wt -d 3 --interactive        # 候補から選び、yes で削除を確定
-giclean wt -d 3                      # 確認なしで削除
+giclean wt -d 3 --dry-run --explain  # 両方の対象の候補と保持理由
+giclean wt -d 3 --execute            # 両方の対象を安全に整理
+giclean wt -d 3 --existing-only --dry-run # 実体があるworktreeのみ確認
+giclean wt -d 3 --interactive        # 従来の実体あり候補の対話選択
 giclean wt -h 12 --dry-run            # 待機時間を12時間に指定
 ```
 
-Git 2.47 以降と、認証済みの [GitHub CLI (`gh`)](https://cli.github.com/) が必要です。`origin` は github.com の HTTPS / SSH URL に対応します。GitHub Enterprise・SSH ホストの別名・他サービスは対象外です。
+実体のある worktree の検証には Git 2.47 以降と、認証済みの [GitHub CLI (`gh`)](https://cli.github.com/) が必要です。`origin` は github.com の HTTPS / SSH URL に対応します。GitHub Enterprise・SSH ホストの別名・他サービスは対象外です。
 
 ## 登録だけを整理する
 
-作業フォルダを削除せず、消失した worktree の古い登録だけを整理するには、サブコマンド [`giclean wt prune`](wt-prune.md) を使います。通常の `wt` はこの登録整理を行いません。
+作業フォルダを削除せず、消失した worktree の古い登録だけを整理するには、サブコマンド [`giclean wt prune`](wt-prune.md) を使います。`wt --dry-run` / `wt --execute` は両方の対象を扱い、登録だけの処理には `wt prune` を使用します。
 
-## 何が消える・残るか
+**互換性:** 既存の `wt -d 3` のようなモード無指定の呼び出しは、従来どおり実体のある worktree だけを削除します。既存の alias・設定だけで消失登録が新たに削除されることはありません。明示的な `--execute` で両方の整理を選択します。従来と同じ範囲をプレビューするには `--existing-only --dry-run`、明示実行するには `--existing-only --execute` を使います。`--interactive` と `--review-retained` は従来の個別操作のままで、登録個別確認は `wt prune --review-retained` とします。
+
+統合実行では両方の候補を事前に検査し、消失登録を選択的に隔離・再検査して整理した後、事前に選んだ実体ありの worktree だけを再検査して削除します。安全確認できない対象は保持し、別の安全な対象を整理します。構造的な検査失敗で処理を停止し、後半の処理失敗時も既に削除したものは戻しません。
+
+## 実体のある worktree の条件
 
 対応する PR が `origin` の既定ブランチにマージされ、その変更が最新の既定ブランチに取り込まれていると確認できるものだけが対象です。PR の元コミットと元ブランチ名が、現在の worktree の HEAD とブランチ名に一致する必要があります（detached HEAD の例外は下記参照）。通常マージ・squash・fast-forward に対応します。PR を介さない取り込み、PR と一致しない改名・追加コミット、日時や取り込みを確認できないものは残します。
 
 待機時間は **PR のマージ時刻と、最後のファイル更新・Git 操作のうち新しい方**から数えます。月曜にマージ、水曜に最後の操作をした場合、`-d 3` なら水曜から72時間後が対象です。
 
-次は削除しません。
+実体のある worktree の整理では次を削除しません。消失登録の条件・待機時間の起点（登録メタデータの最終更新）は [wt prune](wt-prune.md) を参照してください。
 
 - 主 worktree、現在の worktree、ロック済み、消失した登録。
 - `main` / `master` / `production` / 既定ブランチ。detached HEAD は既定で残します。
@@ -38,17 +43,21 @@ Codex の利用状況を worktree ごとに観測し、利用中・判定不能�
 | オプション | 用途 |
 | --- | --- |
 | `-d` / `--days`、`-h` / `--hours` | 待機時間。正の整数でどちらか一つを指定。[設定ファイル](../configuration.md)の値も利用可能 |
-| `--dry-run` | 削除せず候補を確認 |
+| `--dry-run` | 両方の削除候補を確認。削除しない |
+| `--execute` | 両方を明示的に整理 |
+| `--existing-only` | 従来の実体あり worktree のみに限定 |
+| `--allow-squash-history-loss` | 消失登録のみに適用する[明示許可](wt-prune.md#squash-で取り込まれた消失登録を整理する) |
 | `--explain` | 候補・保持の理由、確認できた時刻、実行結果を表示。単独では削除を止めない |
 | `--interactive` | 端末上で番号をスペース区切りで選択。空入力・`q`・EOF・確認の拒否でキャンセル |
 | `--review-retained PATH` | 保留 worktree をパス指定で個別確認。エージェント利用状況の不明だけを明示的に許可 |
 | `--include-detached` | 対応 PR の先端またはマージ結果と HEAD が完全一致する detached worktree も検査 |
+| `--no-include-detached` | 設定の `include-detached` を今回だけ無効化 |
 | `--allow-ignored <path>` | 削除してよい ignored ファイルの worktree 相対パス。繰り返し指定可能 |
 | `--no-ignored-policy` | 設定の ignored 許可リストを今回だけ無効化 |
 | `--format json` | [JSON 出力](../json-output.md) |
 | `--help` | ヘルプ。`-h` は時間指定 |
 
-`--interactive` は `--dry-run`・JSON 出力・パイプと併用できません。選択や追加オプションは、取り込み確認・待機時間・その他の保護を解除しません。
+`--interactive` は `--dry-run`・統合 `--execute`・JSON 出力・パイプと併用できません。選択や追加オプションは、取り込み確認・待機時間・その他の保護を解除しません。
 
 ### 保留 worktree の利用状況を個別に判断する
 

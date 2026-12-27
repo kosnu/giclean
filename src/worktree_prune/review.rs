@@ -80,19 +80,7 @@ pub(super) fn review_target(
         return Err("registration younger than selected age; retained".into());
     }
     verify_metadata(&path, true)?;
-    // Check the plain commondir pointer before opening a registration as a Git
-    // repository; never read another repository's configuration for a review.
-    let pointer =
-        fs::read_to_string(path.join("commondir")).map_err(|_| "unreadable commondir; retained")?;
-    let pointer = pointer.strip_suffix('\n').unwrap_or(&pointer);
-    if pointer.is_empty()
-        || pointer.contains(['\r', '\n'])
-        || fs::canonicalize(path.join(pointer)).map_err(|_| "unverifiable commondir; retained")?
-            != fs::canonicalize(&snapshot.common)
-                .map_err(|_| "unverifiable repository common directory")?
-    {
-        return Err("registration common directory mismatch; retained".into());
-    }
+    verify_common(&path, &snapshot.common)?;
     let common = registration_git(
         &path,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -213,7 +201,7 @@ pub(super) fn review_target(
 }
 
 pub(super) fn review_registration(name: &str, age: Duration, execute: bool) -> Result<(), String> {
-    let mut initial = inspect(age, true, true, false, false)?;
+    let mut initial = inspect(age, true, false)?;
     let (target, summary) = review_target(&initial, name, age, true)?;
     let mut out = io::stdout().lock();
     writeln!(
@@ -234,7 +222,7 @@ pub(super) fn review_registration(name: &str, age: Duration, execute: bool) -> R
         writeln!(out, "Nothing pruned.").map_err(|e| e.to_string())?;
         return Ok(());
     }
-    let current = inspect(age, true, true, false, false)?;
+    let current = inspect(age, true, false)?;
     let (current_target, current_summary) = review_target(&current, name, age, true)?;
     if initial != current || current_target != target || current_summary != summary {
         return Err("registration or repository changed; nothing pruned".into());
@@ -254,7 +242,7 @@ pub(super) fn review_registration(name: &str, age: Duration, execute: bool) -> R
                 .is_some_and(|path| Path::new(path) == workpath)
         })
         .collect();
-    selective_prune(&initial, age, false, true)?;
+    selective_prune(&initial, age, false, true, &mut BTreeSet::new())?;
     if git(&["worktree", "list", "--porcelain", "-z"])? != initial.after_list {
         return Err("post-prune registration list differs; inspect repository".into());
     }

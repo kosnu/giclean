@@ -67,7 +67,12 @@ fn run(
     if format != OutputFormat::Text
         || !matches!(
             action,
-            Action::Branches { dry_run: false, .. } | Action::Worktrees { dry_run: false, .. }
+            Action::Branches { dry_run: false, .. }
+                | Action::Worktrees {
+                    dry_run: false,
+                    combined: false,
+                    ..
+                }
         )
     {
         return Err("--interactive requires br or wt without --dry-run or --format json".into());
@@ -148,6 +153,7 @@ fn choose(
         let name = match target {
             Target::Branch { name, .. } => format!("{name:?}"),
             Target::Worktree { path, .. } => format!("{:?}", path.as_os_str()),
+            Target::Registration { name, .. } => format!("registration {name:?}"),
         };
         writeln!(out, "{}. {name}", index + 1)?;
     }
