@@ -9,6 +9,7 @@ max-depth = 3
 exclude = ["archived", "vendor"]
 wt-days = 5
 include-detached = true
+format = "json"
 
 [ignored]
 regenerable = ["node_modules", "apps/web/node_modules"]
@@ -21,7 +22,7 @@ giclean wt --dry-run --explain
 giclean wt prune --dry-run
 giclean batch wt --dry-run --explain
 # CLI の明示値で設定を上書き
-giclean wt --hours 24 --dry-run --explain
+giclean wt --hours 24 --dry-run --explain --format text
 # 今回だけ別ファイルを使う、または標準設定を読まない
 giclean --config ./alternative.toml wt --dry-run
 giclean --no-config wt -d 5 --dry-run
@@ -33,6 +34,7 @@ giclean --no-config wt -d 5 --dry-run
 
 | キー | 対象 | 値 |
 | --- | --- | --- |
+| `format` | `br`, `wt`, `wt prune`, `repos`, `batch br`, `batch wt` | `text` または `json`（既定は `text`） |
 | `path` | `repos`, `batch br`, `batch wt` | 探索ルートの配列。相対パスは設定ファイルの実体のあるディレクトリ基準 |
 | `max-depth` | 同上 | 0 以上の整数 |
 | `exclude` | 同上 | 除外ディレクトリの正確な basename の配列。glob やパスは不可 |
@@ -52,12 +54,13 @@ giclean --no-config wt -d 5 --dry-run
 - CLI の `--exclude` があれば、設定の除外リスト全体を置き換えます。
 - CLI の `--days` / `--hours`（`-d` / `-h`）のどちらでも設定の待機時間を置き換えます。
 - `--include-detached` / `--no-include-detached` は設定を今回だけ上書きします。
+- `--format text` / `--format json` は設定を今回だけ上書きします。help・version・対話選択（`--interactive`）・個別確認（`--review-retained`）には設定の `format` を適用しません。対話操作は明示的な `--format json` と併用できません。
 - `--allow-ignored` は再生成可能なパスへの追加、`--allow-ignored-if-same-as-main` は同一ファイル条件への追加です。完全一致条件を優先し、`--no-ignored-policy` は設定内の ignored 許可のみ無効化します。
 - 未設定なら探索は `.`、深さ 3、追加の除外なし。 worktree の待機時間・ignored 許可には既定値を追加しません。
 - 設定値は CLI で上書きしていても検証します。対象外のコマンドには適用しません。help はコマンドを実行しません。
 
 ## 安全性
 
-ignored 許可は利用者自身が [設定の条件](commands/wt.md#ignored-ファイルを許可する場合) を理解したうえで追加してください。すべての単体 `wt` と、明示的に選択した batch に適用されるので、再生成できるパスか主 worktree に同一コピーのあるファイルに限定します。`--execute`、`--dry-run`、表示方法、個別破棄や履歴損失の許可は保存できません。
+ignored 許可は利用者自身が [設定の条件](commands/wt.md#ignored-ファイルを許可する場合) を理解したうえで追加してください。すべての単体 `wt` と、明示的に選択した batch に適用されるので、再生成できるパスか主 worktree に同一コピーのあるファイルに限定します。`--execute`、`--dry-run`、個別破棄や履歴損失の許可は保存できません。
 batch と `wt prune` の実行モードは引き続き毎回明示してください。設定だけで統合削除の実行範囲は拡大しません。
 `br` / モード無指定の `wt` の従来の削除範囲は変わりません。`wt` の統合整理は `--execute` を明示します。候補確認には必ず `--dry-run --explain` を指定してください。保護対象、no-fetch、保守的な削除判定、削除直前の再検査は維持します。

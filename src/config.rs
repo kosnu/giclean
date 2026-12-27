@@ -7,6 +7,7 @@ struct Config {
     paths: Vec<OsString>,
     excludes: Vec<OsString>,
     depth: Option<OsString>,
+    format: Option<OsString>,
     age: Option<(OsString, OsString)>,
     include_detached: Option<bool>,
     ignored_policy: crate::worktrees::IgnoredPolicy,
@@ -48,6 +49,9 @@ impl Config {
                 crate::discovery::parse(&["--max-depth".into(), value.into()])?;
                 self.depth = Some(value.into());
             }
+            "format" if self.format.is_none() && matches!(value, "text" | "json") => {
+                self.format = Some(value.into());
+            }
             "wt-days" | "wt-hours" if self.age.is_none() => {
                 let (flag, unit) = if key == "wt-days" {
                     ("--days", 86400)
@@ -79,6 +83,9 @@ impl Config {
                         &value.as_integer().ok_or_else(invalid)?.to_string(),
                         directory,
                     )?;
+                }
+                "format" => {
+                    config.set(&key, value.as_str().ok_or_else(invalid)?, directory)?;
                 }
                 "include-detached" => {
                     config.include_detached = Some(value.as_bool().ok_or_else(invalid)?);
@@ -118,7 +125,7 @@ impl Config {
             || (command == Some("batch") && args.get(1).is_some_and(|s| s == "wt"));
         let start = if command == Some("batch") { 2 } else { 1 };
         // Help must keep its exact existing shape, and must not turn into a run.
-        if !discovery && !wt
+        if !discovery && !wt && command != Some("br")
             || args
                 .get(start)
                 .is_some_and(|s| s == "--help" || (!wt && s == "-h"))
@@ -127,6 +134,8 @@ impl Config {
             return Ok(args);
         }
         let mut depth = false;
+        let mut format = false;
+        let mut text_only = false;
         let mut excludes = false;
         let mut age = false;
         let mut detached = false;
@@ -168,12 +177,16 @@ impl Config {
                 Some("--include-detached" | "--no-include-detached") if wt => {
                     detached = true;
                 }
-                Some(
-                    "--format"
-                    | "--allow-ignored"
-                    | "--allow-ignored-if-same-as-main"
-                    | "--review-retained",
-                ) => {
+                Some("--format") => {
+                    format = true;
+                    i += 1;
+                }
+                Some("--review-retained") => {
+                    text_only = true;
+                    i += 1;
+                }
+                Some("--interactive") => text_only = true,
+                Some("--allow-ignored" | "--allow-ignored-if-same-as-main") => {
                     i += 1;
                 }
                 Some(s) if s.starts_with('-') => {}
@@ -184,6 +197,14 @@ impl Config {
             i += 1;
         }
         let mut defaults = Vec::new();
+        // Text-only operations remain usable with a JSON default. An explicit
+        // --format still goes to the command parser, including its error checks.
+        if !format
+            && !text_only
+            && let Some(value) = self.format
+        {
+            defaults.extend(["--format".into(), value]);
+        }
         if discovery {
             if !depth && let Some(value) = self.depth {
                 defaults.extend(["--max-depth".into(), value]);
@@ -227,12 +248,18 @@ pub fn resolve(
         }
         Some(PathBuf::from(path))
     } else if skip_default
-        || !args
-            .first()
-            .is_some_and(|arg| matches!(arg.to_str(), Some("repos" | "batch" | "wt" | "wt-prune")))
+        || !args.first().is_some_and(|arg| {
+            matches!(
+                arg.to_str(),
+                Some("br" | "repos" | "batch" | "wt" | "wt-prune")
+            )
+        })
         || args.get(1).is_some_and(|a| a == "--help")
+        || (args.first().is_some_and(|a| a == "br" || a == "repos")
+            && args.get(1).is_some_and(|a| a == "-h")
+            && args.len() == 2)
         || (args.first().is_some_and(|a| a == "batch")
-            && args.get(2).is_some_and(|a| a == "--help"))
+            && (args.len() == 1 || args.get(2).is_some_and(|a| a == "--help")))
     {
         None
     } else {
@@ -319,6 +346,9 @@ same-as-main = [".env"]"#,
             "max-depth=-1",
             "wt-days=0",
             "wt-days=1\nwt-days=2",
+            "format=1",
+            "format=\"xml\"",
+            "format=\"json\"\nformat=\"text\"",
             "[ignored]\nregenerable=[1]",
             "[ignored]\nsame-as-main=['../.env']",
         ] {
@@ -409,6 +439,77 @@ same-as-main = [".env"]"#,
         );
     }
     #[test]
+    fn format_defaults_respect_literal_values_and_text_only_operations() {
+        assert_eq!(
+            apply(
+                "format=json",
+                &["repos", "--exclude", "--format", "--", "--interactive"]
+            ),
+            [
+                "repos",
+                "--format",
+                "json",
+                "--exclude",
+                "--format",
+                "--",
+                "--interactive"
+            ]
+            .map(OsString::from),
+        );
+        assert_eq!(
+            apply(
+                "format=json",
+                &[
+                    "wt",
+                    "--allow-ignored",
+                    "--review-retained",
+                    "-d",
+                    "3",
+                    "--dry-run"
+                ]
+            ),
+            [
+                "wt",
+                "--format",
+                "json",
+                "--allow-ignored",
+                "--review-retained",
+                "-d",
+                "3",
+                "--dry-run"
+            ]
+            .map(OsString::from),
+        );
+        for args in [
+            &["br", "--interactive"][..],
+            &[
+                "wt",
+                "--review-retained",
+                "--format",
+                "-d",
+                "3",
+                "--dry-run",
+            ],
+            &[
+                "wt-prune",
+                "--review-retained",
+                "name",
+                "-d",
+                "3",
+                "--dry-run",
+            ],
+            &["br", "--dry-run", "--format", "text"],
+            &["br", "--help"],
+            &["repos", "-h"],
+            &["--version"],
+        ] {
+            assert_eq!(
+                apply("format=json", args),
+                args.iter().map(OsString::from).collect::<Vec<_>>()
+            );
+        }
+    }
+    #[test]
     fn missing_cli_values_are_not_filled_by_defaults() {
         for flag in ["--exclude", "--max-depth", "--format"] {
             let config = Config::parse("path=repo", Path::new("/config")).unwrap();
@@ -428,6 +529,8 @@ same-as-main = [".env"]"#,
             "exclude=../keep",
             "path=",
             "execute=true",
+            "format=xml",
+            "format=json\nformat=text",
             "allow-ignored=target",
             "path=x\0y",
         ] {
