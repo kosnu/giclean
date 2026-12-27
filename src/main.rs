@@ -747,31 +747,11 @@ fn squash_proofs(
             if !missing.is_empty() {
                 diffs.extend(tree_changes(&missing, progress)?);
             }
-            // On a contiguous first-parent range, each parent descends from
-            // the unique common base. With rename inference and custom merge
-            // drivers disabled, a newly added file must retain its blob (or
-            // conflict). A blob absent from every reachable historical tree
-            // therefore cannot establish full inclusion. Do not apply this
-            // filter to modified files: these may produce synthesized blobs.
-            let contiguous = history.last().is_some_and(|m| m.parent == base)
-                && history.windows(2).all(|pair| pair[0].parent == pair[1].oid);
+            // Only exact changed-path inclusion can require blob ID presence.
+            // Virtual merges can synthesize or absorb even added blobs (for
+            // example, an independently added empty file).
             let paths = unresolved
                 .iter()
-                .filter(|tip| {
-                    let Some(objects) = reachable.as_ref().filter(|_| contiguous) else {
-                        return true;
-                    };
-                    !diffs[&(trees[base].clone(), trees[**tip].clone())]
-                        .values()
-                        .any(|change| {
-                            let fields: Vec<_> = change.split(|b| *b == b' ').collect();
-                            fields.len() == 5
-                                && fields[0] == b":000000"
-                                && fields[1] != b"160000"
-                                && std::str::from_utf8(fields[3])
-                                    .is_ok_and(|oid| valid_oid(oid) && !objects.contains(oid))
-                        })
-                })
                 .map(|tip| {
                     (
                         (*tip).to_owned(),

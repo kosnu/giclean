@@ -2747,9 +2747,17 @@ fn virtual_merge_proves_full_historical_tree_without_mutating_dry_run() {
         repo.git(&["commit", "-m", "base shared"]);
         repo.git(&["switch", "-c", "feature"]);
         fs::write(repo.work.join("shared"), virtual_changes("feature", "last")).unwrap();
+        if format == "sha256" {
+            fs::write(repo.work.join("independent-add"), "").unwrap();
+            repo.git(&["add", "independent-add"]);
+        }
         repo.git(&["commit", "-am", "feature first line"]);
         repo.git(&["switch", "main"]);
         fs::write(repo.work.join("shared"), virtual_changes("first", "main")).unwrap();
+        if format == "sha256" {
+            fs::write(repo.work.join("independent-add"), "main content\n").unwrap();
+            repo.git(&["add", "independent-add"]);
+        }
         repo.git(&["commit", "-am", "main last line"]);
         repo.git(&["merge", "--squash", "feature"]);
         repo.git(&["commit", "-m", "integrate feature"]);
@@ -2757,11 +2765,23 @@ fn virtual_merge_proves_full_historical_tree_without_mutating_dry_run() {
         fs::write(repo.work.join("shared"), virtual_changes("later", "main")).unwrap();
         repo.git(&["commit", "-am", "edit after integration"]);
         if format == "sha256" {
-            // Force the long-history path prefilter, with many unrelated
-            // no-op commits after the actual integration.
-            let tree = repo.git(&["rev-parse", "HEAD^{tree}"]);
+            // Distinct historical trees trigger reachable-object filtering.
+            // A clean add/add merge need not retain the topic's empty blob.
+            assert_eq!(
+                fs::read_to_string(repo.work.join("independent-add")).unwrap(),
+                "main content\n"
+            );
+            let rows = repo.git(&["ls-tree", "HEAD"]);
             let mut tip = repo.git(&["rev-parse", "HEAD"]);
-            for _ in 0..130 {
+            for i in 0..130 {
+                let blob = repo.git_input(
+                    &["hash-object", "-w", "--stdin"],
+                    format!("history marker {i}\n").as_bytes(),
+                );
+                let tree = repo.git_input(
+                    &["mktree"],
+                    format!("{rows}\n100644 blob {blob}\thistory-marker\n").as_bytes(),
+                );
                 tip = repo.git(&["commit-tree", &tree, "-p", &tip, "-m", "later history"]);
             }
             repo.git(&["reset", "--hard", &tip]);
