@@ -98,7 +98,7 @@ GitHub Actions は push / pull request で同じ検証とリリースビルド�
 
 `0.2.0-rc.1` のようなバージョンと `v0.2.0-rc.1` タグは GitHub の prerelease として公開します。一度公開したタグは移動・再利用せず、修正は新しいバージョンでリリースします。crates.io への公開は行いません。
 
-利用開始に必要な情報は [README](README.md)、コマンドの仕様と制約は [br の仕様](docs/commands/br.md)・[wt の仕様](docs/commands/wt.md)、設計判断や SSH 接続の説明は [設計](docs/design.md)に記載します。
+[README](README.md) は概要、インストール、基本の使い方と詳細へのリンクに絞ります。コマンドの仕様と制約は [br の仕様](docs/commands/br.md)・[wt の仕様](docs/commands/wt.md)、設計判断や SSH 接続の説明は [設計](docs/design.md)に記載します。
 
 ### リポジトリ探索の検証
 
