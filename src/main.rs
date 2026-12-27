@@ -38,7 +38,8 @@ Commands:
   repos          Discover Git repositories
 
 Options:
-  --config PATH  Read explicit defaults (see docs/configuration.md)
+  --config PATH  Override standard config.toml (see docs/configuration.md)
+  --no-config    Skip standard configuration
   -h, --help     Show help
   -V, --version  Show version
   --audit-log FILE  Create a private execution log (cleanup commands only)
@@ -131,7 +132,8 @@ fn main() -> ExitCode {
     if let Some(status) = bulk::hook() {
         return status;
     }
-    let (args, mut audit) = match global_options::prepare(env::args_os().skip(1).collect()) {
+    let (args, mut audit, policy) = match global_options::prepare(env::args_os().skip(1).collect())
+    {
         Ok(value) => value,
         Err(error) => {
             eprintln!("giclean: {error}");
@@ -139,7 +141,7 @@ fn main() -> ExitCode {
         }
     };
     let mut report = RunReport::default();
-    let status = run(args, &mut report);
+    let status = run(args, &mut report, policy);
     if let Some(audit) = &mut audit
         && let Err(error) = audit.finish(status == ExitCode::SUCCESS, &report)
     {
@@ -151,8 +153,8 @@ fn main() -> ExitCode {
     status
 }
 
-fn run(args: Vec<OsString>, report: &mut RunReport) -> ExitCode {
-    if let Some(status) = selection::hook(&args, report) {
+fn run(args: Vec<OsString>, report: &mut RunReport, policy: worktrees::IgnoredPolicy) -> ExitCode {
+    if let Some(status) = selection::hook(&args, report, &policy) {
         return status;
     }
     if let Some(status) = worktree_prune::hook(&args) {
@@ -161,7 +163,7 @@ fn run(args: Vec<OsString>, report: &mut RunReport) -> ExitCode {
     if let Some(status) = batch::hook(&args) {
         return status;
     }
-    let (action, format) = match parse_options(args.into_iter()) {
+    let (action, format) = match parse_options(args.into_iter(), policy) {
         Ok(action) => action,
         Err(error) => {
             eprintln!("giclean: {error}\nUsage: giclean <command> [options]");
@@ -252,10 +254,13 @@ enum OutputFormat {
     Json,
 }
 
-fn parse_options(args: impl Iterator<Item = OsString>) -> Result<(Action, OutputFormat), String> {
+fn parse_options(
+    args: impl Iterator<Item = OsString>,
+    policy: worktrees::IgnoredPolicy,
+) -> Result<(Action, OutputFormat), String> {
     let args: Vec<_> = args.collect();
     if !args.first().is_some_and(|arg| arg == "br" || arg == "wt") {
-        return parse_args(args.into_iter()).map(|action| (action, OutputFormat::Text));
+        return parse_args(args.into_iter(), policy).map(|action| (action, OutputFormat::Text));
     }
     let mut filtered = Vec::with_capacity(args.len());
     let mut format = None;
@@ -276,9 +281,7 @@ fn parse_options(args: impl Iterator<Item = OsString>) -> Result<(Action, Output
             let takes_value = worktrees
                 && matches!(
                     arg.to_str(),
-                    Some(
-                        "-d" | "--days" | "-h" | "--hours" | "--allow-ignored" | "--ignored-policy"
-                    )
+                    Some("-d" | "--days" | "-h" | "--hours" | "--allow-ignored")
                 );
             filtered.push(arg);
             if takes_value && let Some(value) = args.next() {
@@ -286,7 +289,7 @@ fn parse_options(args: impl Iterator<Item = OsString>) -> Result<(Action, Output
             }
         }
     }
-    let action = parse_args(filtered.into_iter())?;
+    let action = parse_args(filtered.into_iter(), policy)?;
     let format = format.unwrap_or(OutputFormat::Text);
     if format == OutputFormat::Json
         && !matches!(action, Action::Branches { .. } | Action::Worktrees { .. })
@@ -318,7 +321,10 @@ fn json_result(
     result
 }
 
-fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Action, String> {
+fn parse_args(
+    args: impl Iterator<Item = OsString>,
+    policy: worktrees::IgnoredPolicy,
+) -> Result<Action, String> {
     let args: Vec<_> = args.collect();
     match args.as_slice() {
         [] => Ok(Action::Help),
@@ -347,7 +353,7 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Action, String> {
         [command, options @ ..] if command == "repos" => {
             discovery::parse(options).map(Action::Repositories)
         }
-        [command, options @ ..] if command == "wt" => worktrees::parse_args(options),
+        [command, options @ ..] if command == "wt" => worktrees::parse_args(options, policy),
         _ => Err(format!(
             "invalid arguments: {}",
             args.iter()

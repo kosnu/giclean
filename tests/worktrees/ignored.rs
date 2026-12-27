@@ -132,7 +132,7 @@ fn explicit_ignored_paths_reject_unsafe_arguments() {
 }
 
 fn policy(repo: &Repo, text: &str) -> PathBuf {
-    let path = repo.root.join("ignored.conf");
+    let path = repo.root.join("config.toml");
     fs::write(&path, text).unwrap();
     path
 }
@@ -145,7 +145,7 @@ fn copy_fixture() -> (Repo, PathBuf, PathBuf) {
     repo.age_tree(&tree);
     let file = policy(
         &repo,
-        "regenerable = cache/generated\nsame-as-main = .env\n",
+        "[ignored]\nregenerable = [\"cache/generated\"]\nsame-as-main = [\".env\"]\n",
     );
     (repo, tree, file)
 }
@@ -153,31 +153,27 @@ fn copy_fixture() -> (Repo, PathBuf, PathBuf) {
 #[test]
 fn policy_is_explicit_and_only_regenerable_paths_need_no_copy() {
     let (repo, tree) = fixture();
-    let file = policy(&repo, "regenerable = cache/generated\n");
+    let file = policy(&repo, "[ignored]\nregenerable = [\"cache/generated\"]\n");
     assert!(
         checked(repo.wt_cli().args(["wt", "-d", "3", "--dry-run"]))
             .stdout
             .is_empty()
     );
-    let preview = checked(
-        repo.wt_cli()
-            .args([
-                "wt",
-                "-d",
-                "3",
-                "--dry-run",
-                "--explain",
-                "--ignored-policy",
-            ])
-            .arg(&file),
-    );
+    let preview = checked(repo.wt_cli().arg("--config").arg(&file).args([
+        "wt",
+        "-d",
+        "3",
+        "--dry-run",
+        "--explain",
+    ]));
     let out = text(&preview.stdout);
     assert!(out.contains("candidate:"), "{out}");
     assert!(out.contains("same_as_main=0"), "{out}");
     let result = checked(
         repo.wt_cli()
-            .args(["wt", "-d", "3", "--ignored-policy"])
-            .arg(&file),
+            .arg("--config")
+            .arg(&file)
+            .args(["wt", "-d", "3"]),
     );
     assert!(text(&result.stdout).contains("deleted"));
     assert!(!tree.exists());
@@ -187,10 +183,11 @@ fn policy_is_explicit_and_only_regenerable_paths_need_no_copy() {
 fn policy_identical_copy_and_cli_allowance_preserve_primary_file() {
     let (repo, tree, file) = copy_fixture();
     // CLI regenerable entries are additive. A same-as-main entry stays strict.
-    fs::write(&file, "same-as-main = .env\n").unwrap();
+    fs::write(&file, "[ignored]\nsame-as-main = [\".env\"]\n").unwrap();
     let mut args = repo.wt_cli();
-    args.args(["wt", "-d", "3", "--ignored-policy"])
+    args.arg("--config")
         .arg(&file)
+        .args(["wt", "-d", "3"])
         .args([
             "--allow-ignored",
             "cache/generated",
@@ -204,8 +201,9 @@ fn policy_identical_copy_and_cli_allowance_preserve_primary_file() {
     assert!(!out.contains("dummy-value"), "{out}");
     let result = checked(
         repo.wt_cli()
-            .args(["wt", "-d", "3", "--ignored-policy"])
+            .arg("--config")
             .arg(&file)
+            .args(["wt", "-d", "3"])
             .args(["--allow-ignored", "cache/generated"]),
     );
     assert!(text(&result.stdout).contains("deleted"));
@@ -238,7 +236,9 @@ fn policy_retains_mismatched_missing_nonregular_and_unapproved_files() {
                 fs::create_dir(repo.work.join(".env")).unwrap();
             }
             "mixed" => fs::write(tree.join("cache/personal"), "private-dummy").unwrap(),
-            "no_default" => fs::write(&file, "regenerable=cache/generated\n").unwrap(),
+            "no_default" => {
+                fs::write(&file, "[ignored]\nregenerable = [\"cache/generated\"]\n").unwrap()
+            }
             "dirty" => fs::write(tree.join("topic"), "changed").unwrap(),
             "untracked" => fs::write(tree.join("new"), "private-dummy").unwrap(),
             "nested" => fs::create_dir(tree.join("cache/generated/.git")).unwrap(),
@@ -247,8 +247,9 @@ fn policy_retains_mismatched_missing_nonregular_and_unapproved_files() {
         repo.age_tree(&tree);
         let mut command = repo.wt_cli();
         command
-            .args(["wt", "-d", "3", "--ignored-policy"])
+            .arg("--config")
             .arg(&file)
+            .args(["wt", "-d", "3"])
             .arg("--explain");
         if case != "no_default" {
             command.args(["--allow-ignored", ".env"]);
@@ -282,8 +283,9 @@ fn policy_rechecks_either_copy_after_remote_lookup_even_with_old_mtime() {
         .unwrap();
         let output = checked(
             repo.wt_cli()
-                .args(["wt", "-d", "3", "--ignored-policy"])
+                .arg("--config")
                 .arg(&file)
+                .args(["wt", "-d", "3"])
                 .arg("--explain"),
         );
         assert!(tree.exists());
@@ -304,7 +306,7 @@ fn same_as_main_refuses_symlink_paths_and_unreadable_copy() {
             fs::write(repo.work.join("external/local"), b"dummy").unwrap();
             fs::create_dir(repo.work.join("cache")).unwrap();
             symlink(repo.work.join("external"), repo.work.join("cache/settings")).unwrap();
-            fs::write(&file, "regenerable=cache/generated\nsame-as-main=.env\nsame-as-main=cache/settings/local\n").unwrap();
+            fs::write(&file, "[ignored]\nregenerable = [\"cache/generated\"]\nsame-as-main = [\".env\", \"cache/settings/local\"]\n").unwrap();
             "symlink"
         } else if side == "unreadable" {
             fs::set_permissions(repo.work.join(".env"), fs::Permissions::from_mode(0o000)).unwrap();
@@ -322,8 +324,9 @@ fn same_as_main_refuses_symlink_paths_and_unreadable_copy() {
         repo.age_tree(&tree);
         let output = checked(
             repo.wt_cli()
-                .args(["wt", "-d", "3", "--ignored-policy"])
+                .arg("--config")
                 .arg(&file)
+                .args(["wt", "-d", "3"])
                 .arg("--explain"),
         );
         let out = text(&output.stdout);
@@ -336,17 +339,18 @@ fn same_as_main_refuses_symlink_paths_and_unreadable_copy() {
 fn malformed_or_missing_policy_fails_before_deletion() {
     let (repo, tree) = fixture();
     for content in [
-        "regenerable=../cache",
-        "same-as-main=cache/.git",
-        "unknown=cache",
-        "regenerable=",
-        "same-as-main=/tmp/x",
+        "[ignored]\nregenerable=[\"../cache\"]",
+        "[ignored]\nsame-as-main=[\"cache/.git\"]",
+        "[ignored]\nunknown=[\"cache\"]",
+        "[ignored]\nregenerable=",
+        "[ignored]\nsame-as-main=[\"/tmp/x\"]",
     ] {
         let file = policy(&repo, content);
         let output = repo
             .wt_cli()
-            .args(["wt", "-d", "3", "--ignored-policy"])
+            .arg("--config")
             .arg(&file)
+            .args(["wt", "-d", "3"])
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(2), "{content}");
@@ -354,8 +358,9 @@ fn malformed_or_missing_policy_fails_before_deletion() {
     }
     let output = repo
         .wt_cli()
-        .args(["wt", "-d", "3", "--ignored-policy"])
-        .arg(repo.root.join("missing"))
+        .arg("--config")
+        .arg(repo.root.join("missing.toml"))
+        .args(["wt", "-d", "3"])
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
@@ -383,8 +388,9 @@ printf '2 ps\n'
     let output = checked(
         repo.wt_cli()
             .env("CODEX_HOME", &home)
-            .args(["wt", "-d", "3", "--ignored-policy"])
+            .arg("--config")
             .arg(&file)
+            .args(["wt", "-d", "3"])
             .arg("--explain"),
     );
     let out = text(&output.stdout);
@@ -396,18 +402,17 @@ printf '2 ps\n'
 #[test]
 fn policy_and_standard_config_compose_without_implicit_permissions() {
     let (repo, tree, _) = copy_fixture();
-    let defaults = repo.root.join("defaults.conf");
-    fs::write(&defaults, "wt-days=3\n").unwrap();
-    // A flag-shaped file name is a value, not another command option.
-    let file = repo.work.join("--format");
-    fs::write(&file, "regenerable=cache/generated\nsame-as-main=.env\n").unwrap();
-    let preview = checked(repo.wt_cli().arg("--config").arg(&defaults).args([
-        "wt",
-        "--ignored-policy",
-        "--format",
-        "--dry-run",
-        "--explain",
-    ]));
+    let file = policy(
+        &repo,
+        "wt-days=3\n[ignored]\nregenerable = [\"cache/generated\"]\nsame-as-main = [\".env\"]\n",
+    );
+    let preview =
+        checked(
+            repo.wt_cli()
+                .arg("--config")
+                .arg(&file)
+                .args(["wt", "--dry-run", "--explain"]),
+        );
     assert!(text(&preview.stdout).contains("candidate:"));
     assert!(tree.exists());
 }
@@ -418,21 +423,30 @@ fn user_policy_applies_automatically_and_can_be_overridden_or_disabled() {
     let dir = repo.root.join(".config/giclean");
     fs::create_dir_all(&dir).unwrap();
     fs::write(
-        dir.join("ignored.conf"),
-        "regenerable=cache/generated\nsame-as-main=.env\n",
+        dir.join("config.toml"),
+        "wt-days=3\n[ignored]\nregenerable = [\"cache/generated\"]\nsame-as-main = [\".env\"]\n",
     )
     .unwrap();
-    let preview = checked(
-        repo.wt_cli()
-            .args(["wt", "-d", "3", "--dry-run", "--explain"]),
-    );
+    let preview = checked(repo.wt_cli().args(["wt", "--dry-run", "--explain"]));
     assert!(text(&preview.stdout).contains("candidate:"));
     assert!(text(&preview.stdout).contains("same_as_main=1"));
-    for flag in ["--no-ignored-policy", "--ignored-policy"] {
+    for flag in ["--no-ignored-policy", "--no-config", "--config"] {
         let mut command = repo.wt_cli();
-        command.args(["wt", "-d", "3", "--dry-run", "--explain", flag]);
-        if flag == "--ignored-policy" {
-            command.arg(policy(&repo, "regenerable=cache/generated\n"));
+        match flag {
+            "--config" => {
+                command.arg(flag).arg(policy(
+                    &repo,
+                    "[ignored]\nregenerable = [\"cache/generated\"]\n",
+                ));
+            }
+            "--no-config" => {
+                command.arg(flag);
+            }
+            _ => {}
+        }
+        command.args(["wt", "-d", "3", "--dry-run", "--explain"]);
+        if flag == "--no-ignored-policy" {
+            command.arg(flag);
         }
         let preview = checked(&mut command);
         assert!(text(&preview.stdout).contains("local changes"));
@@ -457,18 +471,18 @@ fn xdg_policy_overrides_home_and_never_discovers_repository_policy() {
     fs::create_dir_all(xdg.join("giclean")).unwrap();
     fs::create_dir_all(&untrusted).unwrap();
     fs::write(
-        home.join("ignored.conf"),
-        "regenerable=cache/generated\nsame-as-main=.env\n",
+        home.join("config.toml"),
+        "[ignored]\nregenerable = [\"cache/generated\"]\nsame-as-main = [\".env\"]\n",
     )
     .unwrap();
     fs::write(
-        untrusted.join("ignored.conf"),
-        "regenerable=cache/generated\nsame-as-main=.env\n",
+        untrusted.join("config.toml"),
+        "[ignored]\nregenerable = [\"cache/generated\"]\nsame-as-main = [\".env\"]\n",
     )
     .unwrap();
     fs::write(
-        xdg.join("giclean/ignored.conf"),
-        "regenerable=cache/generated\n",
+        xdg.join("giclean/config.toml"),
+        "[ignored]\nregenerable = [\"cache/generated\"]\n",
     )
     .unwrap();
     let preview = checked(repo.wt_cli().env("XDG_CONFIG_HOME", &xdg).args([
@@ -479,7 +493,7 @@ fn xdg_policy_overrides_home_and_never_discovers_repository_policy() {
         "--explain",
     ]));
     assert!(!text(&preview.stdout).contains("candidate:"));
-    fs::remove_file(home.join("ignored.conf")).unwrap();
+    fs::remove_file(home.join("config.toml")).unwrap();
     let preview = checked(repo.wt_cli().env("XDG_CONFIG_HOME", ".config").args([
         "wt",
         "-d",
@@ -492,25 +506,30 @@ fn xdg_policy_overrides_home_and_never_discovers_repository_policy() {
 }
 
 #[test]
-fn malformed_default_policy_fails_closed_and_does_not_affect_batch_or_help() {
+fn malformed_default_config_fails_closed_and_help_remains_available() {
     let (repo, tree, _) = copy_fixture();
     let dir = repo.root.join(".config/giclean");
     fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("ignored.conf"), "unknown=cache\n").unwrap();
+    fs::write(dir.join("config.toml"), "[ignored]\nunknown=[\"cache\"]\n").unwrap();
     let output = repo.wt_cli().args(["wt", "-d", "3"]).output().unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert!(tree.exists());
     checked(repo.wt_cli().args(["wt", "--help"]));
-    let explicit = policy(&repo, "regenerable=cache/generated\nsame-as-main=.env\n");
-    let preview = checked(
-        repo.wt_cli()
-            .args(["wt", "-d", "3", "--dry-run", "--ignored-policy"])
-            .arg(explicit),
+    let explicit = policy(
+        &repo,
+        "[ignored]\nregenerable = [\"cache/generated\"]\nsame-as-main = [\".env\"]\n",
     );
+    let preview =
+        checked(
+            repo.wt_cli()
+                .arg("--config")
+                .arg(explicit)
+                .args(["wt", "-d", "3", "--dry-run"]),
+        );
     assert!(text(&preview.stdout).contains("candidate:"));
     fs::write(
-        dir.join("ignored.conf"),
-        "regenerable=cache/generated\nsame-as-main=.env\n",
+        dir.join("config.toml"),
+        "[ignored]\nregenerable = [\"cache/generated\"]\nsame-as-main = [\".env\"]\n",
     )
     .unwrap();
     checked(

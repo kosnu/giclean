@@ -1,4 +1,4 @@
-//! Explicit, data-only defaults. Never discover configuration in a repository.
+//! User-owned, data-only defaults. Never discover configuration in a repository.
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -8,6 +8,7 @@ struct Config {
     excludes: Vec<OsString>,
     depth: Option<OsString>,
     age: Option<(OsString, OsString)>,
+    ignored_policy: crate::worktrees::IgnoredPolicy,
 }
 
 impl Config {
@@ -24,31 +25,81 @@ impl Config {
             if value.is_empty() || value.chars().any(char::is_control) {
                 return Err(invalid());
             }
-            match key.trim() {
-                "path" => {
-                    let path = Path::new(value);
-                    config.paths.push(directory.join(path).into_os_string());
+            config
+                .set(key.trim(), value, directory)
+                .map_err(|_| invalid())?;
+        }
+        Ok(config)
+    }
+
+    fn set(&mut self, key: &str, value: &str, directory: &Path) -> Result<(), String> {
+        let invalid = || "invalid configuration value".to_owned();
+        if value.is_empty() || value.chars().any(char::is_control) {
+            return Err(invalid());
+        }
+        match key {
+            "path" => self.paths.push(directory.join(value).into_os_string()),
+            "exclude" => {
+                crate::discovery::parse(&["--exclude".into(), value.into()])?;
+                self.excludes.push(value.into());
+            }
+            "max-depth" if self.depth.is_none() => {
+                crate::discovery::parse(&["--max-depth".into(), value.into()])?;
+                self.depth = Some(value.into());
+            }
+            "wt-days" | "wt-hours" if self.age.is_none() => {
+                let (flag, unit) = if key == "wt-days" {
+                    ("--days", 86400)
+                } else {
+                    ("--hours", 3600)
+                };
+                crate::worktrees::parse_age(Some(value.as_ref()), unit)?;
+                self.age = Some((flag.into(), value.into()));
+            }
+            _ => return Err(invalid()),
+        }
+        Ok(())
+    }
+
+    fn parse_toml(text: &str, directory: &Path) -> Result<Self, String> {
+        let table: toml::Table = toml::from_str(text).map_err(|_| "invalid TOML configuration")?;
+        let mut config = Self::default();
+        for (key, value) in table {
+            let invalid = || "invalid TOML configuration key or value".to_owned();
+            match key.as_str() {
+                "path" | "exclude" => {
+                    for entry in value.as_array().ok_or_else(invalid)? {
+                        config.set(&key, entry.as_str().ok_or_else(invalid)?, directory)?;
+                    }
                 }
-                "exclude" => {
-                    // Reuse the CLI validator; exclusions remain exact basenames.
-                    crate::discovery::parse(&["--exclude".into(), value.into()])?;
-                    config.excludes.push(value.into());
-                }
-                "max-depth" if config.depth.is_none() => {
-                    crate::discovery::parse(&["--max-depth".into(), value.into()])?;
-                    config.depth = Some(value.into());
-                }
-                "wt-days" | "wt-hours" if config.age.is_none() => {
-                    let flag = if key.trim() == "wt-days" {
-                        "--days"
-                    } else {
-                        "--hours"
-                    };
-                    crate::worktrees::parse_age(
-                        Some(value.as_ref()),
-                        if flag == "--days" { 86400 } else { 3600 },
+                "max-depth" | "wt-days" | "wt-hours" => {
+                    config.set(
+                        &key,
+                        &value.as_integer().ok_or_else(invalid)?.to_string(),
+                        directory,
                     )?;
-                    config.age = Some((flag.into(), value.into()));
+                }
+                "ignored" => {
+                    let mut regenerable = Vec::new();
+                    let mut same_as_main = Vec::new();
+                    for (key, value) in value.as_table().ok_or_else(invalid)? {
+                        let target = match key.as_str() {
+                            "regenerable" => &mut regenerable,
+                            "same-as-main" => &mut same_as_main,
+                            _ => return Err(invalid()),
+                        };
+                        for entry in value.as_array().ok_or_else(invalid)? {
+                            let path = crate::worktrees::ignored_relative_path(
+                                entry.as_str().ok_or_else(invalid)?.as_ref(),
+                            )
+                            .ok_or_else(invalid)?;
+                            if !target.contains(&path) {
+                                target.push(path);
+                            }
+                        }
+                    }
+                    config.ignored_policy =
+                        crate::worktrees::IgnoredPolicy::from_config(regenerable, same_as_main);
                 }
                 _ => return Err(invalid()),
             }
@@ -79,13 +130,7 @@ impl Config {
         while i < args.len() {
             let takes_value = matches!(
                 args[i].to_str(),
-                Some(
-                    "--max-depth"
-                        | "--exclude"
-                        | "--format"
-                        | "--allow-ignored"
-                        | "--ignored-policy"
-                )
+                Some("--max-depth" | "--exclude" | "--format" | "--allow-ignored")
             ) || (wt
                 && matches!(args[i].to_str(), Some("--days" | "--hours" | "-d" | "-h")));
             if takes_value && i + 1 == args.len() {
@@ -108,7 +153,7 @@ impl Config {
                     age = true;
                     i += 1;
                 }
-                Some("--format" | "--allow-ignored" | "--ignored-policy") => {
+                Some("--format" | "--allow-ignored") => {
                     i += 1;
                 }
                 Some(s) if s.starts_with('-') => {}
@@ -147,15 +192,58 @@ impl Config {
     }
 }
 
-pub fn resolve(mut args: Vec<OsString>) -> Result<Vec<OsString>, String> {
-    if args.first().is_none_or(|arg| arg != "--config") {
-        return Ok(args);
-    }
-    if args.len() < 3 || args[1].is_empty() {
-        return Err("use --config PATH <command> [options]".into());
-    }
-    let path = PathBuf::from(&args[1]);
-    // Canonicalization anchors relative config roots to the selected file, not cwd.
+pub fn resolve(
+    args: Vec<OsString>,
+    selected: Option<OsString>,
+    skip_default: bool,
+) -> Result<(Vec<OsString>, crate::worktrees::IgnoredPolicy), String> {
+    let explicit = selected.is_some();
+    let path = if let Some(path) = selected {
+        if args.is_empty() {
+            return Err("use --config PATH <command> [options]".into());
+        }
+        Some(PathBuf::from(path))
+    } else if skip_default
+        || !args
+            .first()
+            .is_some_and(|arg| matches!(arg.to_str(), Some("repos" | "batch" | "wt")))
+        || args.get(1).is_some_and(|a| a == "--help")
+        || (args.first().is_some_and(|a| a == "batch")
+            && args.get(2).is_some_and(|a| a == "--help"))
+    {
+        None
+    } else {
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .filter(|path| path.is_absolute())
+                    .map(|path| path.join(".config"))
+            });
+        let path = base.map(|base| base.join("giclean/config.toml"));
+        match path {
+            Some(path) => match std::fs::symlink_metadata(&path) {
+                Ok(_) => Some(path),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    None
+                }
+                Err(_) => return Err("cannot inspect default configuration".into()),
+            },
+            None => None,
+        }
+    };
+    let Some(path) = path else {
+        return Ok((args, Default::default()));
+    };
+    let is_toml = !explicit || path.extension().is_some_and(|ext| ext == "toml");
+    // Anchor relative config roots to the selected file, not cwd.
     let path = path
         .canonicalize()
         .map_err(|e| format!("cannot read configuration: {e}"))?;
@@ -164,9 +252,14 @@ pub fn resolve(mut args: Vec<OsString>) -> Result<Vec<OsString>, String> {
     }
     let text =
         std::fs::read_to_string(&path).map_err(|e| format!("cannot read configuration: {e}"))?;
-    let config = Config::parse(&text, path.parent().ok_or("configuration has no parent")?)?;
-    args.drain(..2);
-    config.apply(args)
+    let parent = path.parent().ok_or("configuration has no parent")?;
+    let mut config = if is_toml {
+        Config::parse_toml(&text, parent)?
+    } else {
+        Config::parse(&text, parent)?
+    };
+    let policy = std::mem::take(&mut config.ignored_policy);
+    Ok((config.apply(args)?, policy))
 }
 
 #[cfg(test)]
@@ -177,6 +270,40 @@ mod tests {
             .unwrap()
             .apply(args.iter().map(OsString::from).collect())
             .unwrap()
+    }
+    #[test]
+    fn toml_standard_settings_and_ignored_paths_are_validated() {
+        let config = Config::parse_toml(
+            r#"path = ["with spaces", "/absolute"]
+exclude = ["vendor", "old"]
+max-depth = 4
+wt-days = 5
+[ignored]
+regenerable = ["node_modules"]
+same-as-main = [".env"]"#,
+            Path::new("/config"),
+        )
+        .unwrap();
+        assert_eq!(
+            config.paths,
+            ["/config/with spaces", "/absolute"].map(OsString::from)
+        );
+        assert_eq!(config.excludes, ["vendor", "old"].map(OsString::from));
+        for malformed in [
+            "wt-days=1\nwt-hours=2",
+            "path=1",
+            "exclude=[1]",
+            "max-depth=-1",
+            "wt-days=0",
+            "wt-days=1\nwt-days=2",
+            "[ignored]\nregenerable=[1]",
+            "[ignored]\nsame-as-main=['../.env']",
+        ] {
+            assert!(
+                Config::parse_toml(malformed, Path::new("/config")).is_err(),
+                "{malformed}"
+            );
+        }
     }
     #[test]
     fn explicit_defaults_override_each_field() {

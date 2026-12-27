@@ -3,11 +3,30 @@ use std::ffi::OsString;
 
 pub fn prepare(
     args: Vec<OsString>,
-) -> Result<(Vec<OsString>, Option<crate::audit::Audit>), String> {
+) -> Result<
+    (
+        Vec<OsString>,
+        Option<crate::audit::Audit>,
+        crate::worktrees::IgnoredPolicy,
+    ),
+    String,
+> {
     let mut config = None;
     let mut audit = None;
+    let mut skip_config = false;
     let mut iter = args.into_iter().peekable();
     while let Some(flag) = iter.peek().and_then(|a| a.to_str()) {
+        if flag == "--no-config" {
+            if skip_config || config.is_some() {
+                return Err("specify --config or --no-config only once".into());
+            }
+            skip_config = true;
+            iter.next();
+            continue;
+        }
+        if flag == "--config" && skip_config {
+            return Err("specify --config or --no-config only once".into());
+        }
         let slot = match flag {
             "--config" => &mut config,
             "--audit-log" => &mut audit,
@@ -32,13 +51,11 @@ pub fn prepare(
         args.remove(1);
         args[0] = "wt-prune".into();
     }
-    if let Some(path) = config {
-        args.splice(0..0, [OsString::from("--config"), path]);
-        args = crate::config::resolve(args)?;
-    }
+    let (mut args, policy) = crate::config::resolve(args, config, skip_config)?;
     if let Some(path) = audit {
         args.splice(0..0, [OsString::from("--audit-log"), path]);
     }
     // No mutation has run. A failed audit setup still aborts before dispatch.
-    crate::audit::prepare(args)
+    let (args, audit) = crate::audit::prepare(args)?;
+    Ok((args, audit, policy))
 }

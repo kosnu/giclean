@@ -7,7 +7,7 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod ignored;
-pub(crate) use ignored::Policy as IgnoredPolicy;
+pub(crate) use ignored::{Policy as IgnoredPolicy, relative_path as ignored_relative_path};
 
 use crate::decision::{Decision, Outcome, ReasonCode, RunReport, Target, record_outcome};
 use crate::{Action, git, git_command_text, git_text, progress::Progress, valid_oid};
@@ -15,7 +15,7 @@ use crate::{Action, git, git_command_text, git_text, progress::Progress, valid_o
 pub const HELP: &str = "giclean wt — Delete inactive merged worktrees
 
 Usage: giclean wt (-d <days> | -h <hours>) [--dry-run] [--explain] [--include-detached] [--format text|json]
-                  [--allow-ignored <path>]... [--ignored-policy <file> | --no-ignored-policy]
+                  [--allow-ignored <path>]... [--no-ignored-policy]
 
 Subcommands:
   prune  Remove stale registrations only, not worktree directories or branches
@@ -29,8 +29,6 @@ Options:
   --dry-run           Show deletion candidates only
   --allow-ignored <path>
                       Permit this regenerable ignored path (repeatable)
-  --ignored-policy <file>
-                      Override the user ignored policy file
   --no-ignored-policy  Skip the default user ignored policy file
   --explain           Explain decisions, including kept worktrees
   --include-detached  Check detached HEADs using verified PR merge evidence
@@ -40,12 +38,12 @@ Requires a GitHub origin and authenticated GitHub CLI (gh).
 Uses PR merge time, verifies inclusion with Git, and keeps branches.
 Protects main/current/locked worktrees and worktrees with local files or changes.
 Deletes without confirmation unless --interactive is used.
-Loads $XDG_CONFIG_HOME/giclean/ignored.conf or ~/.config/giclean/ignored.conf if present.
+Reads ignored rules from the standard giclean config.toml if present.
 Use --dry-run --explain to preview with reasons.
 Does not fetch automatically.
 ";
 
-pub fn parse_args(args: &[OsString]) -> Result<Action, String> {
+pub fn parse_args(args: &[OsString], config_policy: IgnoredPolicy) -> Result<Action, String> {
     if args == ["--help"] {
         return Ok(Action::WorktreesHelp);
     }
@@ -78,16 +76,11 @@ pub fn parse_args(args: &[OsString]) -> Result<Action, String> {
             allow_ignored.push(path);
             continue;
         }
-        if option == "--ignored-policy" || option == "--no-ignored-policy" {
+        if option == "--no-ignored-policy" {
             if ignored_policy.is_some() {
-                return Err("specify --ignored-policy or --no-ignored-policy only once".into());
+                return Err("specify --no-ignored-policy only once".into());
             }
-            ignored_policy = Some(if option == "--no-ignored-policy" {
-                ignored::Policy::default()
-            } else {
-                let value = args.next().ok_or("--ignored-policy requires a file")?;
-                ignored::Policy::load(Path::new(value))?
-            });
+            ignored_policy = Some(ignored::Policy::default());
             continue;
         }
         let unit =
@@ -105,10 +98,7 @@ pub fn parse_args(args: &[OsString]) -> Result<Action, String> {
         age = Some(parse_age(args.next().map(OsString::as_os_str), unit)?);
     }
     let age = age.ok_or("specify --days or --hours")?;
-    let mut ignored_policy = match ignored_policy {
-        Some(policy) => policy,
-        None => ignored::Policy::load_default()?,
-    };
+    let mut ignored_policy = ignored_policy.unwrap_or(config_policy);
     ignored_policy.add_regenerable(allow_ignored);
     Ok(Action::Worktrees {
         age,

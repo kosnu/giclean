@@ -37,14 +37,13 @@ Codex の利用状況を worktree ごとに観測し、利用中・判定不能�
 
 | オプション | 用途 |
 | --- | --- |
-| `-d` / `--days`、`-h` / `--hours` | 待機時間。正の整数でどちらか一つを指定。明示した[設定ファイル](../configuration.md)の値も利用可能 |
+| `-d` / `--days`、`-h` / `--hours` | 待機時間。正の整数でどちらか一つを指定。[設定ファイル](../configuration.md)の値も利用可能 |
 | `--dry-run` | 削除せず候補を確認 |
 | `--explain` | 候補・保持の理由、確認できた時刻、実行結果を表示。単独では削除を止めない |
 | `--interactive` | 端末上で番号をスペース区切りで選択。空入力・`q`・EOF・確認の拒否でキャンセル |
 | `--include-detached` | 対応 PR の先端またはマージ結果と HEAD が完全一致する detached worktree も検査 |
 | `--allow-ignored <path>` | 削除してよい ignored ファイルの worktree 相対パス。繰り返し指定可能 |
-| `--ignored-policy <file>` | ユーザー標準の ignored 許可リストを別ファイルで置き換える |
-| `--no-ignored-policy` | 標準の許可リストを今回だけ無効化 |
+| `--no-ignored-policy` | 設定の ignored 許可リストを今回だけ無効化 |
 | `--format json` | [JSON 出力](../json-output.md) |
 | `--help` | ヘルプ。`-h` は時間指定 |
 
@@ -58,30 +57,28 @@ giclean wt -d 3 --allow-ignored node_modules --dry-run --explain
 
 指定したディレクトリ内の ignored ファイルはすべて削除してよい、という指定です。**再生成できる内容だけに限定し、個人データを含む広いパスは指定しないでください。** 未追跡ファイル、許可外の ignored ファイル、入れ子の Git リポジトリや検査できない内容があれば残します。symlink 経由の指定も許可しません。
 
-繰り返し使う許可は、ユーザー管理の UTF-8 の設定ファイル `~/.config/giclean/ignored.conf` に保存できます。単体の `wt` では自動的に読み込みます。絶対パスの `XDG_CONFIG_HOME` が設定されていれば、代わりにその配下の `giclean/ignored.conf` を使います。
+繰り返し使う許可は、[標準の設定ファイル](../configuration.md) `~/.config/giclean/config.toml` に保存できます。単体の `wt` では自動的に読み込みます。
 
-```text
-# ignored.conf
-regenerable = node_modules
-regenerable = apps/web/node_modules
-same-as-main = .env
-same-as-main = apps/web/.env.local
+```toml
+[ignored]
+regenerable = ["node_modules", "apps/web/node_modules"]
+same-as-main = [".env", "apps/web/.env.local"]
 ```
 
 ```sh
 giclean wt -d 3 --dry-run --explain
-# 今回だけ別のポリシーを使う
-giclean wt -d 3 --ignored-policy other.conf --dry-run --explain
+# 今回だけ別の設定を使う
+giclean --config other.toml wt -d 3 --dry-run --explain
 ```
 
 - `regenerable` は `--allow-ignored` と同じく、指定した相対パスとその配下の ignored 内容を許可します。
 - `same-as-main` はファイル単位です。Git の主 worktree（現在の worktree とは限りません）の同じ相対パスに通常ファイルがあり、バイト単位で内容が一致するものだけを許可します。欠落、不一致、読取不能、symlink を経由するパスは保持します。`.env` 等を既定では許可しません。
 - `--allow-ignored` は `regenerable` への追加です。同じファイルが両方の指定に含まれても `same-as-main` の一致条件を優先します。未追跡・追跡済みの変更、入れ子の Git リポジトリ、許可外の内容は保護します。生成物の配下にある symlink 自体は従来と同じく許可され得ますが、リンク先には入りません。
-- 設定の文法は `キー = 値`、空行・行頭 `#` のコメント、相対パスのみ（`. / .. / .git` を含めない）。glob・引用符・変数展開はありません。標準のファイルがなければ従来動作です。存在するファイルが読めない、不正な設定である場合は検査・削除前にエラーにします。
-- 標準の許可はすべての単体の `wt` に適用されます。リポジトリ内の設定は自動探索しません。`--ignored-policy` は標準のリストを置き換え、`--no-ignored-policy` は標準のリストを無効化します。いずれも `--allow-ignored` との併用可。
+- TOML の配列に相対パスを指定します（`. / .. / .git` を含めない）。glob・変数展開はありません。不正な設定は検査・削除前にエラーにします。
+- 標準の許可はすべての単体の `wt` に適用されます。リポジトリ内の設定は自動探索しません。`--config` は標準の設定全体を置き換え、`--no-ignored-policy` は ignored 許可のみ無効化します。
 - `--dry-run --explain` または JSON の補足診断で許可の照合結果・保持理由を確認できます。ファイル内容は出力しません。候補表示・削除直前に再検査し、同一コピーは他の検査の終了後にも再比較します。並行変更と削除を完全に原子的にはできないため、他の処理と並行実行しないでください。
 
-`--include-detached` と併用できますが、`batch wt` は標準の許可リストを自動適用せず、`--allow-ignored`・`--ignored-policy`・`--no-ignored-policy` も使えません。削除済みの ignored ファイルは履歴から復元できません。[復旧の限界](../audit-history.md#復旧可能な範囲)を確認してください。
+`--include-detached` と併用できますが、`batch wt` は標準の許可リストを自動適用せず、`--allow-ignored`・`--no-ignored-policy` も使えません。削除済みの ignored ファイルは履歴から復元できません。[復旧の限界](../audit-history.md#復旧可能な範囲)を確認してください。
 
 ## 出力と失敗時の動作
 

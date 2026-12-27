@@ -4,11 +4,15 @@ use std::ffi::OsString;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::process::ExitCode;
 
-pub fn hook(args: &[OsString], report: &mut RunReport) -> Option<ExitCode> {
+pub fn hook(
+    args: &[OsString],
+    report: &mut RunReport,
+    policy: &crate::worktrees::IgnoredPolicy,
+) -> Option<ExitCode> {
     if interactive_positions(args).is_empty() {
         return None;
     }
-    let result = run(args, report);
+    let result = run(args, report, policy.clone());
     report.finish(&result);
     Some(match result {
         Ok(code) => code,
@@ -37,16 +41,18 @@ fn interactive_positions(args: &[OsString]) -> Vec<usize> {
             || (worktrees
                 && matches!(
                     arg,
-                    Some(
-                        "-d" | "--days" | "-h" | "--hours" | "--allow-ignored" | "--ignored-policy"
-                    )
+                    Some("-d" | "--days" | "-h" | "--hours" | "--allow-ignored")
                 ));
         index += if takes_value { 2 } else { 1 };
     }
     positions
 }
 
-fn run(args: &[OsString], report: &mut RunReport) -> Result<ExitCode, String> {
+fn run(
+    args: &[OsString],
+    report: &mut RunReport,
+    policy: crate::worktrees::IgnoredPolicy,
+) -> Result<ExitCode, String> {
     let positions = interactive_positions(args);
     if positions.len() != 1 {
         return Err("specify --interactive only once".into());
@@ -56,6 +62,7 @@ fn run(args: &[OsString], report: &mut RunReport) -> Result<ExitCode, String> {
             .enumerate()
             .filter(|(i, _)| !positions.contains(i))
             .map(|(_, arg)| arg.clone()),
+        policy,
     )?;
     if format != OutputFormat::Text
         || !matches!(
@@ -204,7 +211,6 @@ mod tests {
             "-h",
             "--hours",
             "--allow-ignored",
-            "--ignored-policy",
         ] {
             let args: Vec<OsString> = ["wt", option, "--interactive"]
                 .into_iter()
