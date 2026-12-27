@@ -51,7 +51,7 @@ Run giclean <command> --help for command usage.
 
 const BRANCHES_HELP: &str = "giclean br — Delete merged local branches
 
-Usage: giclean br (--dry-run | --execute | --interactive | --review-retained NAME) [--explain] [--format text|json]
+Usage: giclean br [--dry-run] [--interactive | --review-retained NAME] [--explain] [--format text|json]
 
 Delete local branches merged into origin's latest default branch.
 Includes squash changes when all changed paths match in content and permissions
@@ -63,11 +63,10 @@ Options:
   --interactive  Select individual candidates in a terminal
   --review-retained NAME  Inspect and explicitly discard one local branch
   --dry-run   Show deletion candidates only
-  --execute   Explicitly authorize cleanup without confirmation
   --explain   Explain decisions, including kept branches
   -h, --help  Show help
 
-Specify --dry-run or --execute for automatic cleanup. Interactive and individual review require confirmation.
+Automatic cleanup runs by default; use --dry-run to preview. Interactive and individual review require confirmation.
 Use --dry-run --explain to preview with reasons.
 Does not fetch automatically. GitHub CLI is not required.
 ";
@@ -284,29 +283,18 @@ enum Invocation {
     Review,
 }
 
-fn set_cleanup_mode(mode: &mut Option<bool>, dry_run: bool) -> Result<(), String> {
-    if mode.replace(dry_run).is_some() {
-        return Err("specify exactly one of --dry-run or --execute".into());
+fn set_dry_run(dry_run: &mut bool) -> Result<(), String> {
+    if std::mem::replace(dry_run, true) {
+        return Err("specify --dry-run only once".into());
     }
     Ok(())
 }
 
-fn resolve_cleanup_mode(mode: Option<bool>, invocation: Invocation) -> Result<bool, String> {
-    match (invocation, mode) {
-        (Invocation::Automatic, Some(dry_run)) => Ok(dry_run),
-        (Invocation::Automatic, None) => {
-            Err("specify --dry-run to preview or --execute to delete".into())
-        }
-        (Invocation::Interactive, None) | (Invocation::Review, None) => Ok(false),
-        (Invocation::Review, Some(true)) => Ok(true),
-        (Invocation::Interactive, Some(_)) => {
-            Err("--interactive cannot be combined with --dry-run or --execute".into())
-        }
-        (Invocation::Review, Some(false)) => Err(
-            "--review-retained cannot be combined with --execute; confirmation is individual"
-                .into(),
-        ),
+fn resolve_cleanup_mode(dry_run: bool, invocation: Invocation) -> Result<bool, String> {
+    if dry_run && invocation == Invocation::Interactive {
+        return Err("--interactive cannot be combined with --dry-run".into());
     }
+    Ok(dry_run)
 }
 
 fn parse_options(
@@ -412,19 +400,19 @@ fn parse_args(
             Ok(Action::BranchesHelp)
         }
         [command, options @ ..] if command == "br" => {
-            let mut mode = None;
+            let mut dry_run = false;
             let mut explain = false;
             for option in options {
-                if option == "--dry-run" || option == "--execute" {
-                    set_cleanup_mode(&mut mode, option == "--dry-run")?;
+                if option == "--dry-run" {
+                    set_dry_run(&mut dry_run)?;
                 } else if option == "--explain" && !explain {
                     explain = true;
                 } else {
-                    return Err("use br (--dry-run | --execute) [--explain]".into());
+                    return Err("use br [--dry-run] [--explain]".into());
                 }
             }
             Ok(Action::Branches {
-                dry_run: resolve_cleanup_mode(mode, invocation)?,
+                dry_run: resolve_cleanup_mode(dry_run, invocation)?,
                 explain,
             })
         }

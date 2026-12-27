@@ -4,7 +4,7 @@
 
 ```sh
 giclean br --dry-run --format json
-giclean br --execute --format json
+giclean br --format json
 giclean wt -d 7 --dry-run --format json
 giclean wt prune -d 7 --dry-run --format json
 ```
@@ -57,7 +57,7 @@ giclean wt prune -d 7 --dry-run --format json
 
 - branch: `{ "kind": "branch", "name": string, "oid": string }`
 - worktree: `{ "kind": "worktree", "path": string, "branch": string | null, "oid": string }`
-- registration: `{ "kind": "registration", "name": string, "path": string, "oid": string }`。統合 `wt --dry-run` / `wt --execute` と `wt prune` で出力される登録専用の対象です。パスは記録上の worktree パスで、実体を削除しません。OID が未検証の場合は空文字列。`latest_activity` は登録メタデータの更新時刻で、`merged_at` は `null` です。
+- registration: `{ "kind": "registration", "name": string, "path": string, "oid": string }`。統合 `wt --dry-run` / `wt` と `wt prune` で出力される登録専用の対象です。パスは記録上の worktree パスで、実体を削除しません。OID が未検証の場合は空文字列。`latest_activity` は登録メタデータの更新時刻で、`merged_at` は `null` です。
 
 OID は Git の object format に従います（長さを SHA-1 に固定しないでください）。worktree の path は絶対パスです。文字列内の引用符・バックスラッシュ・制御文字は JSON escape されます。Git の一覧を UTF-8 として解釈できない場合は保守的に失敗し、非 UTF-8 名を勝手に置換して削除しません。
 

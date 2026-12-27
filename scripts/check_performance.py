@@ -93,7 +93,7 @@ class Repository:
         self.git("push", "--quiet", "origin", "main")
 
     def cleanup_args(self, binary):
-        # The baseline may predate explicit execution modes. Resolve syntax
+        # The baseline may require the removed execution flag. Resolve syntax
         # outside timing; the candidate must still delete exactly the same refs.
         help_result = subprocess.run([str(binary), "br", "--help"], cwd=self.path,
                                      env=self.env, capture_output=True, timeout=15, check=True)

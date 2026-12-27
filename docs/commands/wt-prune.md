@@ -2,11 +2,11 @@
 
 ```sh
 giclean wt prune -d 3 --dry-run  # 登録の削除候補を確認
-giclean wt prune -d 3 --execute  # 確認なしで登録を削除
+giclean wt prune -d 3  # 確認なしで登録を削除
 giclean wt prune -d 3 --all-or-nothing --dry-run  # 保留があれば全体を停止
 ```
 
-待機時間は `-d` / `--days` または `-h` / `--hours`、もしくは共通の設定ファイル `wt-days` / `wt-hours` で指定し、`--dry-run` か `--execute` を毎回明示します。待機時間は登録情報の最終更新から数え、PR のマージ日時は使いません。
+待機時間は `-d` / `--days` または `-h` / `--hours`、もしくは共通の設定ファイル `wt-days` / `wt-hours` で指定し、既定で実行します。候補確認のみの場合は `--dry-run` を指定します。待機時間は登録情報の最終更新から数え、PR のマージ日時は使いません。
 
 ## 何が消える・残るか
 
@@ -27,7 +27,7 @@ Git が `prunable` と判断した登録だけが対象です。**実体のフ�
 
 ```sh
 giclean wt prune -d 3 --allow-squash-history-loss --dry-run
-giclean wt prune -d 3 --allow-squash-history-loss --execute
+giclean wt prune -d 3 --allow-squash-history-loss
 ```
 
 `--allow-squash-history-loss` は **元のコミット履歴が到達不能になってもよい場合だけ** 使う明示的な許可です。Git が prunable とした期限経過済みの detached HEAD に限り、最新の origin 既定ブランチの第一親履歴に、同一時点で全変更パスの内容・権限が完全一致することを Git で確認します。PR やパッチの類似度、仮想マージによる推定には頼りません。最新コミットがローカルに存在しなければ保留します。
@@ -42,14 +42,14 @@ giclean wt prune -d 3 --allow-squash-history-loss --execute
 
 ```sh
 giclean wt prune -d 3 --review-retained registration-name --dry-run
-giclean wt prune -d 3 --review-retained registration-name --execute
+giclean wt prune -d 3 --review-retained registration-name
 ```
 
 プレビューには、保持理由に加えて安全に調べられた固有コミット数・ステージ済み／競合パス数・マージ状態を表示します。不明な項目は検証済みと扱いません。上記の名前はプレビューに出る登録名です。個別レビューでは HEAD・残る ref から到達できないコミット ID・index／マージの概要・削除範囲を表示します。ファイルの本文は出力しません。
 
 期限経過済みで同一性を検証でき、Git が prunable とした登録について、固有履歴やステージ済み内容、確認できたマージ途中の情報を失ってもよい場合に限り、端末で `discard` と入力します。未確認のメタデータ・読み取り不能な index・他の未対応の Git 操作・ロック・利用中と判明した登録は保留します。元の作業フォルダやブランチ、他の登録は削除しません。破棄後に元の index、マージ進捗、reflog、到達不能なコミットを復旧できる保証はありません。
 
-`--execute` が必須で、EOF・取消・非対話実行の場合は削除しません。個別確認に `--skip-retained`・`--all-or-nothing`・`--allow-squash-history-loss` は併用できません。確認後に登録とリポジトリの状態を再照合し、選んだ登録のみ既存の隔離・再検査手順で削除します。途中で失敗した場合は回復場所を案内します。
+`--dry-run` を外しても端末による個別確認は必須で、EOF・取消・非対話実行の場合は削除しません。個別確認に `--skip-retained`・`--all-or-nothing`・`--allow-squash-history-loss` は併用できません。確認後に登録とリポジトリの状態を再照合し、選んだ登録のみ既存の隔離・再検査手順で削除します。途中で失敗した場合は回復場所を案内します。
 
 ## 保留・失敗したら
 

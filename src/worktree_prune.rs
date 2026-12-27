@@ -11,12 +11,11 @@ use std::time::{Duration, SystemTime};
 
 const HELP: &str = "giclean wt prune — Remove stale Git worktree registrations only
 
-Usage: giclean wt prune (-d <days> | -h <hours>) (--dry-run | --execute) [--all-or-nothing] [--allow-squash-history-loss] [--review-retained NAME]
+Usage: giclean wt prune (-d <days> | -h <hours>) [--dry-run] [--all-or-nothing] [--allow-squash-history-loss] [--review-retained NAME]
 
   -d, --days <days>    Wait this many days since registration activity
   -h, --hours <hours>  Wait this many hours since registration activity
   --dry-run           Preview candidates without removing registrations
-  --execute           Remove verified registrations (individual review requires confirmation)
   --all-or-nothing    Retain everything if any registration is retained
   --skip-retained     Compatibility alias for the default selective behavior
   --explain           Include additional verified registration facts
@@ -29,7 +28,7 @@ Usage: giclean wt prune (-d <days> | -h <hours>) (--dry-run | --execute) [--all-
 
 Deprecated alias: giclean wt-prune (warns on stderr).
 
-Requires a positive age (CLI or config) and explicit mode. Does not delete worktree directories,
+Requires a positive age (CLI or config). Cleanup runs by default; use --dry-run to preview. Does not delete worktree directories,
 branches, directly delete commit objects, fetch, or archive unreachable commits. Git's prunable signal
 is required. Age is the latest modification of registration metadata, not PR age.
 By default, safe stale registrations are selected independently; retained
@@ -75,7 +74,7 @@ fn git(args: &[&str]) -> Result<String, String> {
 
 fn run(args: &[OsString]) -> Result<(), String> {
     let mut age = None;
-    let mut mode = None;
+    let mut dry_run = false;
     let mut selection_mode = None;
     let mut explain = false;
     let mut format = None;
@@ -105,8 +104,8 @@ fn run(args: &[OsString]) -> Result<(), String> {
                 );
             }
             Some("--allow-squash-history-loss") if !allow_squash => allow_squash = true,
-            Some("--dry-run" | "--execute") => {
-                crate::set_cleanup_mode(&mut mode, arg == "--dry-run")?;
+            Some("--dry-run") => {
+                crate::set_dry_run(&mut dry_run)?;
             }
             Some("-d" | "--days" | "-h" | "--hours") if age.is_none() => {
                 let unit = if arg == "-d" || arg == "--days" {
@@ -123,7 +122,7 @@ fn run(args: &[OsString]) -> Result<(), String> {
         }
     }
     let age = age.ok_or(HELP)?;
-    let execute = !crate::resolve_cleanup_mode(mode, crate::Invocation::Automatic)?;
+    let execute = !dry_run;
     if let Some(name) = review_name {
         if format == Some(crate::OutputFormat::Json) {
             return Err("individual review requires text output".into());

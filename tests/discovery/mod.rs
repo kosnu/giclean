@@ -376,40 +376,43 @@ fn explicit_config_resolves_paths_and_cli_overrides_per_item() {
 }
 
 #[test]
-fn configuration_never_supplies_execute_and_invalid_config_stops_before_cleanup() {
+fn invalid_config_stops_default_execution_before_cleanup() {
     let repo = Repo::new();
-    let config = repo.root.join("defaults.conf");
-    fs::write(&config, "path=repo\nwt-hours=1\n").unwrap();
-    let output = repo
-        .cli()
-        .arg("--config")
-        .arg(&config)
-        .args(["batch", "wt"])
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("--dry-run"));
+    repo.git(&["branch", "merged"]);
+    let config = repo.root.join("defaults.toml");
+    fs::write(&config, "wt-hours = 1\n").unwrap();
+    let output = checked(
+        repo.cli()
+            .arg("--config")
+            .arg(&config)
+            .args(["br", "--dry-run"]),
+    );
+    assert!(text(&output.stdout).contains("candidate: merged"));
+    assert!(repo.exists("merged"));
     let output = checked(
         repo.cli()
             .arg("--config")
             .arg(&config)
             .args(["wt", "--help"]),
     );
-    assert!(String::from_utf8_lossy(&output.stdout).contains("giclean wt"));
-    fs::write(&config, "wt-days=0\n").unwrap();
+    assert!(text(&output.stdout).contains("giclean wt"));
+    for invalid in ["wt-days = 0", "execute = true", "dry-run = true"] {
+        fs::write(&config, invalid).unwrap();
+        let output = repo
+            .cli()
+            .arg("--config")
+            .arg(&config)
+            .args(["br"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{invalid}");
+        assert!(output.stdout.is_empty());
+        assert!(repo.exists("merged"));
+    }
     let output = repo
         .cli()
         .arg("--config")
-        .arg(&config)
-        .args(["br", "--dry-run"])
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
-    let output = repo
-        .cli()
-        .arg("--config")
-        .arg(repo.root.join("missing.conf"))
+        .arg(repo.root.join("missing.toml"))
         .args(["repos"])
         .output()
         .unwrap();
@@ -564,7 +567,7 @@ fn configured_format_is_shared_by_every_command_and_cli_can_override_it() {
         "br"
     );
     fs::write(&path, "format = \"xml\"\n").unwrap();
-    let invalid = repo.run(&["br", "--execute", "--format", "text"]);
+    let invalid = repo.run(&["br", "--format", "text"]);
     assert_eq!(invalid.status.code(), Some(2));
     assert_eq!(repo.git(&["show-ref"]), before);
 }
