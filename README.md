@@ -55,7 +55,7 @@ giclean --help
 
 `wt` は、GitHub の PR マージ日時と worktree の最終更新日時のうち、新しい方から指定時間が経過した linked worktree を削除します。マージ後にファイルの更新や Git 操作があれば、その時点から数え直します。通常のマージ・squash・fast-forward に対応し、取り込み済みかどうかも Git で検査します。
 
-`wt` には、github.com の `origin` と認証済みの [GitHub CLI (`gh`)](https://cli.github.com/) が必要です。マージ日時が不明なもの、現在の worktree、主 worktree、ロック済み、未コミット変更・未追跡ファイル・ignored ファイルがあるものは保持します。ブランチ自体は削除しません。読み取りだけの利用はアクティビティとして検出できません。詳しい判定条件は [wt の仕様](docs/commands/wt.md)を参照してください。
+`wt` には、github.com の `origin` と認証済みの [GitHub CLI (`gh`)](https://cli.github.com/) が必要です。マージ日時が不明なもの、現在の worktree、主 worktree、ロック済み、未コミット変更・未追跡ファイル・ignored ファイルがあるものは保持します。ユーザー管理の `~/.config/giclean/config.toml` の `[ignored]`で再生成可能なパスや主 worktree と同一内容のファイルだけを許可できます。ブランチ自体は削除しません。読み取りだけの利用はアクティビティとして検出できません。詳しい判定条件は [wt の仕様](docs/commands/wt.md)を参照してください。
 
 ## ドキュメント
 
@@ -96,4 +96,4 @@ bareリポジトリは `bare:` として表示し、その内部は探索しま�
 実行履歴は opt-in です。[保存方針と復旧の限界](docs/audit-history.md)を参照してください。
 ## 設定ファイル
 
-探索パス・除外・待機時間の明示的な既定値は[設定ファイル](docs/configuration.md)を参照してください。
+探索パス・除外・待機時間の既定値と ignored 許可リストは[設定ファイル](docs/configuration.md)を参照してください。

@@ -142,7 +142,7 @@ fn parse(args: &[OsString]) -> Result<Options, String> {
         cleanup.extend(["--format".into(), "json".into()]);
     }
     // Validate every cleanup argument before any repository can be changed.
-    crate::parse_options(cleanup.clone().into_iter())?;
+    crate::parse_options(cleanup.clone().into_iter(), Default::default())?;
     if roots.is_empty() {
         roots.push(".".into());
     }
@@ -259,6 +259,7 @@ fn run(options: Options) -> Result<ExitCode, String> {
         out.flush().map_err(|e| e.to_string())?;
         let mut command = Command::new(&executable);
         command
+            .arg("--no-config")
             .args(&options.cleanup)
             .current_dir(&repository.path)
             .stdin(Stdio::inherit())

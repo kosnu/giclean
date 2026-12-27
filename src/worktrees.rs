@@ -1,12 +1,13 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io::Write;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod ignored;
+pub(crate) use ignored::{Policy as IgnoredPolicy, relative_path as ignored_relative_path};
 
 use crate::decision::{Decision, Outcome, ReasonCode, RunReport, Target, record_outcome};
 use crate::{Action, git, git_command_text, git_text, progress::Progress, valid_oid};
@@ -14,7 +15,7 @@ use crate::{Action, git, git_command_text, git_text, progress::Progress, valid_o
 pub const HELP: &str = "giclean wt — Delete inactive merged worktrees
 
 Usage: giclean wt (-d <days> | -h <hours>) [--dry-run] [--explain] [--include-detached] [--format text|json]
-                  [--allow-ignored <path>]...
+                  [--allow-ignored <path>]... [--no-ignored-policy]
 
 Subcommands:
   prune  Remove stale registrations only, not worktree directories or branches
@@ -28,6 +29,7 @@ Options:
   --dry-run           Show deletion candidates only
   --allow-ignored <path>
                       Permit this regenerable ignored path (repeatable)
+  --no-ignored-policy  Skip the default user ignored policy file
   --explain           Explain decisions, including kept worktrees
   --include-detached  Check detached HEADs using verified PR merge evidence
   --help              Show help (-h means hours for wt)
@@ -36,16 +38,18 @@ Requires a GitHub origin and authenticated GitHub CLI (gh).
 Uses PR merge time, verifies inclusion with Git, and keeps branches.
 Protects main/current/locked worktrees and worktrees with local files or changes.
 Deletes without confirmation unless --interactive is used.
+Reads ignored rules from the standard giclean config.toml if present.
 Use --dry-run --explain to preview with reasons.
 Does not fetch automatically.
 ";
 
-pub fn parse_args(args: &[OsString]) -> Result<Action, String> {
+pub fn parse_args(args: &[OsString], config_policy: IgnoredPolicy) -> Result<Action, String> {
     if args == ["--help"] {
         return Ok(Action::WorktreesHelp);
     }
     let mut age = None;
     let mut allow_ignored = Vec::new();
+    let mut ignored_policy = None;
     let mut dry_run = false;
     let mut explain = false;
     let mut include_detached = false;
@@ -67,20 +71,16 @@ pub fn parse_args(args: &[OsString]) -> Result<Action, String> {
             let value = args
                 .next()
                 .ok_or("--allow-ignored requires a relative path")?;
-            let path = PathBuf::from(value);
-            if path.as_os_str().is_empty()
-                || !path
-                    .components()
-                    .all(|part| matches!(part, Component::Normal(name) if !name.to_string_lossy().eq_ignore_ascii_case(".git")))
-                || value
-                    .to_str()
-                    .is_none_or(|value| value.split('/').any(|part| matches!(part, "." | "..")))
-            {
-                return Err(
-                    "--allow-ignored requires a relative path without . / .. / .git".into(),
-                );
-            }
+            let path = ignored::relative_path(value)
+                .ok_or("--allow-ignored requires a relative path without . / .. / .git")?;
             allow_ignored.push(path);
+            continue;
+        }
+        if option == "--no-ignored-policy" {
+            if ignored_policy.is_some() {
+                return Err("specify --no-ignored-policy only once".into());
+            }
+            ignored_policy = Some(ignored::Policy::default());
             continue;
         }
         let unit =
@@ -95,23 +95,29 @@ pub fn parse_args(args: &[OsString]) -> Result<Action, String> {
         if age.is_some() {
             return Err("specify exactly one of --days or --hours".into());
         }
-        let seconds = args
-            .next()
-            .and_then(|value| value.to_str())
-            .filter(|value| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()))
-            .and_then(|value| value.parse::<u64>().ok())
-            .filter(|value| *value > 0)
-            .and_then(|value| value.checked_mul(unit))
-            .ok_or("days/hours must be a positive integer within range")?;
-        age = Some(Duration::from_secs(seconds));
+        age = Some(parse_age(args.next().map(OsString::as_os_str), unit)?);
     }
+    let age = age.ok_or("specify --days or --hours")?;
+    let mut ignored_policy = ignored_policy.unwrap_or(config_policy);
+    ignored_policy.add_regenerable(allow_ignored);
     Ok(Action::Worktrees {
-        age: age.ok_or("specify --days or --hours")?,
-        allow_ignored,
+        age,
+        ignored_policy,
         dry_run,
         explain,
         include_detached,
     })
+}
+
+pub(crate) fn parse_age(value: Option<&std::ffi::OsStr>, unit: u64) -> Result<Duration, String> {
+    let seconds = value
+        .and_then(|value| value.to_str())
+        .filter(|value| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|value| *value > 0)
+        .and_then(|value| value.checked_mul(unit))
+        .ok_or("days/hours must be a positive integer within range")?;
+    Ok(Duration::from_secs(seconds))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -316,8 +322,11 @@ fn at(path: &Path, args: &[&str]) -> Command {
 
 fn worktree_safety(
     path: &Path,
-    allow_ignored: &[PathBuf],
+    main: &Path,
+    ignored_policy: &IgnoredPolicy,
     progress: &Progress,
+    decision: &mut Decision,
+    matches: &mut ignored::Matches,
 ) -> Result<Option<ReasonCode>, String> {
     let git_dir = private_git_dir(path, progress)?;
     for marker in [
@@ -383,9 +392,27 @@ fn worktree_safety(
         let Some(relative) = entry.strip_prefix("!! ") else {
             return Ok(Some(ReasonCode::LocalChanges));
         };
-        if !ignored::allowed(path, Path::new(relative), allow_ignored)? {
+        if let Err(denial) =
+            ignored::inspect(path, main, Path::new(relative), ignored_policy, matches)
+        {
+            if ignored_policy.reports_details() {
+                append_detail(
+                    decision,
+                    format!("ignored policy: {} ({:?})", denial.code(), relative),
+                );
+            }
             return Ok(Some(ReasonCode::LocalChanges));
         }
+    }
+    if ignored_policy.reports_details() {
+        append_detail(
+            decision,
+            format!(
+                "ignored policy: regenerable={}, same_as_main={}",
+                matches.regenerable,
+                matches.same_as_main.len()
+            ),
+        );
     }
     Ok(None)
 }
@@ -491,10 +518,19 @@ fn protect_with_agents(tree: &Worktree, decision: &mut Decision) -> bool {
     true
 }
 
+fn append_detail(decision: &mut Decision, detail: String) {
+    if let Some(previous) = &mut decision.detail {
+        previous.push_str("; ");
+        previous.push_str(&detail);
+    } else {
+        decision.detail = Some(detail);
+    }
+}
+
 fn inspect_worktrees(
     age: Duration,
     include_detached: bool,
-    allow_ignored: &[PathBuf],
+    ignored_policy: &IgnoredPolicy,
     current: &Path,
     progress: &Progress,
     report: &mut RunReport,
@@ -532,6 +568,7 @@ fn inspect_worktrees(
             (tree, decision)
         })
         .collect();
+    let main = entries[0].0.path.clone();
     for (_, decision) in &entries {
         report.record(decision.clone());
     }
@@ -563,7 +600,7 @@ fn inspect_worktrees(
             &branches,
             &repo,
             &remote,
-            (cutoff, allow_ignored),
+            (cutoff, &main, ignored_policy),
             progress,
             decision,
         );
@@ -592,11 +629,11 @@ fn inspect_worktree(
     branches: &std::collections::BTreeMap<String, crate::Branch>,
     repo: &str,
     remote: &crate::RemoteHead,
-    checks: (SystemTime, &[PathBuf]),
+    checks: (SystemTime, &Path, &IgnoredPolicy),
     progress: &Progress,
     decision: &mut Decision,
 ) -> Result<ReasonCode, String> {
-    let (cutoff, allow_ignored) = checks;
+    let (cutoff, main, ignored_policy) = checks;
     if let Some(name) = tree.branch.as_deref() {
         if name == remote.branch {
             return Ok(ReasonCode::DefaultBranch);
@@ -611,7 +648,14 @@ fn inspect_worktree(
             return Ok(ReasonCode::StateChanged);
         }
     }
-    if let Some(reason) = worktree_safety(&tree.path, allow_ignored, progress)? {
+    if let Some(reason) = worktree_safety(
+        &tree.path,
+        main,
+        ignored_policy,
+        progress,
+        decision,
+        &mut ignored::Matches::default(),
+    )? {
         return Ok(reason);
     }
     let merged_at = merge_time(tree, repo, remote, progress)?;
@@ -634,7 +678,7 @@ pub fn clean(
     age: Duration,
     dry_run: bool,
     include_detached: bool,
-    allow_ignored: &[PathBuf],
+    ignored_policy: &IgnoredPolicy,
     out: &mut impl Write,
     report: &mut RunReport,
 ) -> Result<ExitCode, String> {
@@ -642,7 +686,7 @@ pub fn clean(
         age,
         dry_run,
         include_detached,
-        allow_ignored,
+        ignored_policy,
         None,
         out,
         report,
@@ -656,7 +700,7 @@ pub(super) fn execute(
     age: Duration,
     dry_run: bool,
     include_detached: bool,
-    allow_ignored: &[PathBuf],
+    ignored_policy: &IgnoredPolicy,
     selected: Option<&[crate::Target]>,
     out: &mut impl Write,
     report: &mut RunReport,
@@ -675,7 +719,7 @@ pub(super) fn execute(
     let inspection = inspect_worktrees(
         age,
         include_detached,
-        allow_ignored,
+        ignored_policy,
         &current,
         &progress,
         report,
@@ -702,12 +746,24 @@ pub(super) fn execute(
         {
             continue;
         }
+        let main = &inspection.entries[0].0.path;
+        let mut matches = ignored::Matches::default();
+        decision.detail = None;
         let recheck: Result<Option<ReasonCode>, String> = (|| {
             let latest = snapshot(include_detached, &progress)?;
-            if !latest.iter().any(|current| current == tree) {
+            if latest.first().is_none_or(|primary| &primary.path != main)
+                || !latest.iter().any(|current| current == tree)
+            {
                 return Ok(Some(ReasonCode::StateChanged));
             }
-            if let Some(reason) = worktree_safety(&tree.path, allow_ignored, &progress)? {
+            if let Some(reason) = worktree_safety(
+                &tree.path,
+                main,
+                ignored_policy,
+                &progress,
+                decision,
+                &mut matches,
+            )? {
                 return Ok(Some(reason));
             }
             let latest_activity = activity(&tree.path, &progress)?;
@@ -716,17 +772,36 @@ pub(super) fn execute(
         })();
         match recheck {
             Ok(Some(reason)) => {
+                let detail = decision.detail.take();
                 decision.revise(reason);
+                decision.detail = detail;
                 record_outcome(&mut report.results, &decision.target, Outcome::Skipped);
                 continue;
             }
-            Ok(None) => decision.revise(decision.reason),
+            Ok(None) => {
+                let detail = decision.detail.take();
+                decision.revise(decision.reason);
+                decision.detail = detail;
+            }
             Err(error) => {
                 decision.inspection_failed(error.clone());
                 return Err(error);
             }
         }
+        let ignored_detail = decision.detail.take();
         if protect_with_agents(tree, decision) {
+            record_outcome(&mut report.results, &decision.target, Outcome::Skipped);
+            continue;
+        }
+        if let Some(detail) = ignored_detail {
+            append_detail(decision, detail);
+        }
+        if let Err((path, denial)) = ignored::recheck_copies(&tree.path, main, &matches) {
+            decision.revise(ReasonCode::LocalChanges);
+            append_detail(
+                decision,
+                format!("ignored policy: {} ({:?})", denial.code(), path),
+            );
             record_outcome(&mut report.results, &decision.target, Outcome::Skipped);
             continue;
         }
