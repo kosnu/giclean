@@ -2872,3 +2872,81 @@ fn virtual_merge_retains_conflicting_or_discarded_changes() {
         assert!(repo.exists("feature"));
     }
 }
+
+include!("manual_review.rs.inc");
+
+#[cfg(unix)]
+#[test]
+fn individual_branch_review_does_not_relax_ordinary_cleanup_or_delete_unselected() {
+    for case in ["discard", "no", "EOF", "changed"] {
+        let repo = Repo::new();
+        repo.git(&["switch", "-c", "topic"]);
+        fs::write(repo.work.join("secret-name"), "PRIVATE_MARKER").unwrap();
+        repo.git(&["add", "secret-name"]);
+        repo.git(&["commit", "-m", "PRIVATE_MESSAGE"]);
+        let tip = repo.git(&["rev-parse", "HEAD"]);
+        repo.git(&["branch", "other"]);
+        repo.git(&["switch", "main"]);
+        assert_success(&repo.run(&["br"]));
+        assert!(repo.exists("topic") && repo.exists("other"));
+        let preview = repo.run(&["br", "--review-retained", "topic", "--dry-run"]);
+        assert_success(&preview);
+        let summary = text(&preview.stdout);
+        assert!(
+            summary.contains(&tip) && summary.contains("1 file changed"),
+            "{summary}"
+        );
+        for secret in ["secret-name", "PRIVATE_MARKER", "PRIVATE_MESSAGE"] {
+            assert!(!summary.contains(secret));
+        }
+        assert!(
+            !repo
+                .run(&["br", "--review-retained", "topic"])
+                .status
+                .success()
+        );
+        let response = if case == "changed" { "discard" } else { case };
+        let mutation = if case == "changed" {
+            "git branch -f topic main"
+        } else {
+            ""
+        };
+        let output = manual_interactive(
+            &repo.cli(),
+            &["br", "--review-retained", "topic"],
+            mutation,
+            response,
+        );
+        assert_eq!(
+            output.status.success(),
+            case != "changed",
+            "{}",
+            text(&output.stdout)
+        );
+        assert_eq!(repo.exists("topic"), case != "discard");
+        assert!(repo.exists("other") && repo.exists("main"));
+    }
+}
+
+#[test]
+fn individual_branch_review_protects_checked_out_and_named_branches() {
+    let repo = Repo::new();
+    repo.git(&["branch", "production"]);
+    repo.git(&["branch", "used"]);
+    repo.add_worktree("used", "used-tree");
+    for branch in ["main", "production", "used"] {
+        assert!(
+            !repo
+                .run(&["br", "--review-retained", branch, "--dry-run"])
+                .status
+                .success()
+        );
+        assert!(repo.exists(branch));
+    }
+    let explain = repo.run(&["br", "--explain", "--dry-run"]);
+    assert_success(&explain);
+    assert!(
+        text(&explain.stdout)
+            .contains("branch is checked out in a worktree; protected branch name")
+    );
+}

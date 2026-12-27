@@ -120,3 +120,27 @@ fn explain_wt_query_failure_retains_error_exit_and_all_trees() {
     assert!(text(&output.stderr).contains("could not read PR merge times"));
     assert!(tree.exists());
 }
+
+#[test]
+fn explain_reports_independent_retention_reasons_and_unknown_checks() {
+    let repo = Repo::wt();
+    let (_, _, tree) = repo.topic("topic", Some("merge"));
+    fs::create_dir(repo.root.join(".codex")).unwrap();
+    fs::write(tree.join("notes"), "local").unwrap();
+    let output = checked(
+        repo.wt_cli()
+            .args(["wt", "-d", "3", "--dry-run", "--explain"]),
+    );
+    let text = text(&output.stdout);
+    assert!(
+        text.contains("agent usage could not be ruled out safely"),
+        "{text}"
+    );
+    assert!(
+        text.contains("also: local_changes")
+            && text.contains("also: recent_activity")
+            && text.contains("PR merge time: not inspected or not verified"),
+        "{text}"
+    );
+    assert!(tree.exists());
+}
