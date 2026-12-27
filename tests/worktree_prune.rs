@@ -1405,3 +1405,116 @@ fn squash_history_loss_recheck_refuses_changed_remote_default() {
     assert!(!out.status.success());
     assert!(r.exists("squash"));
 }
+
+include!("manual_review.rs.inc");
+
+#[cfg(unix)]
+#[test]
+fn individual_prune_reviews_merge_index_and_removes_only_confirmed_registration() {
+    for case in ["discard", "cancel", "changed"] {
+        let r = Repo::new();
+        fs::write(r.0.join("conflict"), "base\n").unwrap();
+        r.git(&["add", "conflict"]);
+        r.git(&["commit", "-m", "base"]);
+        r.git(&["worktree", "add", "--detach", "target"]);
+        fs::write(r.0.join("target/conflict"), "PRIVATE_MARKER\n").unwrap();
+        r.git(&["-C", "target", "commit", "-am", "topic"]);
+        fs::write(r.0.join("conflict"), "main\n").unwrap();
+        r.git(&["commit", "-am", "main"]);
+        let merge = Command::new("git")
+            .current_dir(r.0.join("target"))
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .args(["merge", "main"])
+            .output()
+            .unwrap();
+        assert!(!merge.status.success());
+        let admin = r.0.join(".git/worktrees/target");
+        assert!(admin.join("MERGE_HEAD").exists());
+        fs::write(r.0.join("target/private"), "PRIVATE_MARKER").unwrap();
+        r.git(&["-C", "target", "add", "private"]);
+        fs::remove_dir_all(r.0.join("target")).unwrap();
+        fs::create_dir(r.0.join("target")).unwrap();
+        fs::write(r.0.join("target/keep"), "keep").unwrap();
+        age(&admin);
+        r.stale("other", false);
+        let before = r.git_result(&["show-ref"]);
+        let preview = r.run(&["-d", "3", "--dry-run"]);
+        assert!(!preview.status.success());
+        let preview = String::from_utf8_lossy(&preview.stderr);
+        assert!(
+            preview.contains("merge operation present")
+                && preview.contains("1 unmerged index paths"),
+            "{preview}"
+        );
+        // Isolate agent discovery from this machine's real Codex state.
+        let bin = r.0.join("tools");
+        fs::create_dir(&bin).unwrap();
+        fs::write(bin.join("ps"), "#!/bin/sh\nexit 1\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(bin.join("ps"), fs::Permissions::from_mode(0o755)).unwrap();
+        let mut paths = vec![bin];
+        paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_giclean"));
+        command
+            .current_dir(&r.0)
+            .env("HOME", &r.0)
+            .env("PATH", std::env::join_paths(paths).unwrap())
+            .env_remove("CODEX_HOME")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+        let args = [
+            "wt",
+            "prune",
+            "-d",
+            "3",
+            "--execute",
+            "--review-retained",
+            "target",
+        ];
+        assert!(!command.args(args).output().unwrap().status.success());
+        // manual_interactive takes the executable/env, not preloaded arguments.
+        let mutation = if case == "changed" {
+            "printf changed > .git/worktrees/target/MERGE_MSG"
+        } else {
+            ""
+        };
+        let output = manual_interactive(
+            &command,
+            &args,
+            mutation,
+            if case == "cancel" { "no" } else { "discard" },
+        );
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.success(), case != "changed", "{text}");
+        assert!(!text.contains("PRIVATE_MARKER"));
+        assert!(text.contains("registration metadata only"), "{text}");
+        assert_eq!(r.exists("target"), case != "discard");
+        assert!(r.exists("other"));
+        assert_eq!(r.git_result(&["show-ref"]), before);
+        assert_eq!(fs::read_to_string(r.0.join("target/keep")).unwrap(), "keep");
+    }
+}
+
+#[test]
+fn individual_prune_keeps_live_locked_recent_and_unverifiable_registrations() {
+    let r = Repo::new();
+    r.git(&["worktree", "add", "--detach", "live"]);
+    r.git(&["worktree", "add", "--detach", "locked"]);
+    r.git(&["worktree", "lock", "locked"]);
+    fs::remove_dir_all(r.0.join("locked")).unwrap();
+    r.stale("recent", false);
+    fs::write(r.0.join(".git/worktrees/recent/COMMIT_EDITMSG"), "new").unwrap();
+    r.stale("unverifiable", false);
+    fs::remove_file(r.0.join(".git/worktrees/unverifiable/index")).unwrap();
+    for name in ["live", "locked", "recent", "unverifiable", "../recent"] {
+        let output = r.run(&["-d", "3", "--dry-run", "--review-retained", name]);
+        assert!(
+            !output.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+    for name in ["live", "locked", "recent", "unverifiable"] {
+        assert!(r.exists(name));
+    }
+}

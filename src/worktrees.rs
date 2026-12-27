@@ -7,7 +7,9 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod ignored;
+mod review;
 pub(crate) use ignored::{Policy as IgnoredPolicy, relative_path as ignored_relative_path};
+pub(crate) use review::review_retained;
 
 use crate::decision::{Decision, Outcome, ReasonCode, RunReport, Target, record_outcome};
 use crate::{Action, git, git_command_text, git_text, progress::Progress, valid_oid};
@@ -26,6 +28,7 @@ Options:
   -h, --hours <hours>  Wait this many hours after merge or later activity
   --format text|json  Select output format (default: text)
   --interactive       Select individual candidates in a terminal
+  --review-retained PATH  Inspect one worktree; explicitly override unknown agent usage
   --dry-run           Show deletion candidates only
   --allow-ignored <path>
                       Permit this regenerable ignored path (repeatable)
@@ -37,7 +40,7 @@ Options:
 Requires a GitHub origin and authenticated GitHub CLI (gh).
 Uses PR merge time, verifies inclusion with Git, and keeps branches.
 Protects main/current/locked worktrees and worktrees with local files or changes.
-Deletes without confirmation unless --interactive is used.
+Deletes without confirmation unless --interactive or --review-retained is used.
 Reads ignored rules from the standard giclean config.toml if present.
 Use --dry-run --explain to preview with reasons.
 Does not fetch automatically.
@@ -127,6 +130,7 @@ struct Worktree {
     branch: Option<String>,
     detached: bool,
     protection: Option<ReasonCode>,
+    protections: Vec<ReasonCode>,
 }
 
 fn snapshot(include_detached: bool, progress: &Progress) -> Result<Vec<Worktree>, String> {
@@ -147,6 +151,11 @@ fn snapshot(include_detached: bool, progress: &Progress) -> Result<Vec<Worktree>
             branch: None,
             detached: false,
             protection: worktrees.is_empty().then_some(ReasonCode::MainWorktree),
+            protections: if worktrees.is_empty() {
+                vec![ReasonCode::MainWorktree]
+            } else {
+                vec![]
+            },
         };
         let mut ended = false;
         for field in fields.by_ref() {
@@ -161,6 +170,7 @@ fn snapshot(include_detached: bool, progress: &Progress) -> Result<Vec<Worktree>
                 }
                 if unborn {
                     worktree.protection.get_or_insert(ReasonCode::UnbornHead);
+                    worktree.protections.push(ReasonCode::UnbornHead);
                 }
                 worktree.oid = oid.into();
             } else if let Some(branch) = field.strip_prefix("branch refs/heads/") {
@@ -183,6 +193,7 @@ fn snapshot(include_detached: bool, progress: &Progress) -> Result<Vec<Worktree>
                 };
                 if field != "detached" || !include_detached {
                     worktree.protection.get_or_insert(reason);
+                    worktree.protections.push(reason);
                 }
             } else {
                 return Err("cannot parse worktree state".into());
@@ -724,6 +735,16 @@ pub(super) fn execute(
         &progress,
         report,
     )?;
+    if report.explain_details {
+        explain_retained(
+            &inspection,
+            &current,
+            age,
+            ignored_policy,
+            &progress,
+            report,
+        );
+    }
     let cutoff = inspection.cutoff;
     if cutoff.is_none() {
         progress.finish();
@@ -852,6 +873,102 @@ pub(super) fn execute(
     } else {
         ExitCode::SUCCESS
     })
+}
+
+/// Independent observations for retained worktrees. These do not modify the
+/// eligibility decision or make skipped checks appear successful.
+fn explain_retained(
+    inspection: &WorktreeInspection,
+    current: &Path,
+    age: Duration,
+    policy: &IgnoredPolicy,
+    progress: &Progress,
+    report: &mut RunReport,
+) {
+    let main = &inspection.entries[0].0.path;
+    let cutoff = SystemTime::now().checked_sub(age);
+    for (tree, initial) in &inspection.entries {
+        if initial.is_deletable() {
+            continue;
+        }
+        let Some(decision) = report
+            .decisions
+            .iter_mut()
+            .find(|d| d.target == initial.target)
+        else {
+            continue;
+        };
+        for reason in &tree.protections {
+            if *reason != decision.reason {
+                append_detail(decision, format!("also: {}", reason.as_str()));
+            }
+        }
+        if tree
+            .branch
+            .as_deref()
+            .is_some_and(|name| matches!(name, "main" | "master" | "production"))
+            && decision.reason != ReasonCode::ProtectedBranch
+        {
+            append_detail(decision, "also: protected_branch".into());
+        }
+        let root = fs::canonicalize(&tree.path);
+        if root.as_ref().is_ok_and(|root| root == current)
+            && decision.reason != ReasonCode::CurrentWorktree
+        {
+            append_detail(decision, "also: current_worktree".into());
+        }
+        if root.is_ok()
+            && !tree.protections.iter().any(|r| {
+                matches!(
+                    r,
+                    ReasonCode::MainWorktree
+                        | ReasonCode::BareWorktree
+                        | ReasonCode::PrunableWorktree
+                        | ReasonCode::UnbornHead
+                )
+            })
+            && root.as_ref().is_ok_and(|r| r != current)
+        {
+            let mut local = Decision::new(decision.target.clone(), ReasonCode::NotInspected);
+            match worktree_safety(
+                &tree.path,
+                main,
+                policy,
+                progress,
+                &mut local,
+                &mut ignored::Matches::default(),
+            ) {
+                Ok(Some(reason)) if reason != decision.reason => {
+                    append_detail(decision, format!("also: {}", reason.as_str()))
+                }
+                Ok(None) => append_detail(decision, "local safety: passed".into()),
+                Err(_) => append_detail(decision, "local safety: not verified".into()),
+                _ => {}
+            }
+            match activity(&tree.path, progress) {
+                Ok(latest) => {
+                    decision.evidence.latest_activity = Some(latest);
+                    if cutoff.is_some_and(|at| latest > at)
+                        && decision.reason != ReasonCode::RecentActivity
+                    {
+                        append_detail(decision, "also: recent_activity".into());
+                    }
+                }
+                Err(_) => append_detail(decision, "activity: not verified".into()),
+            }
+        } else {
+            append_detail(
+                decision,
+                "additional local safety/activity: not inspected".into(),
+            );
+        }
+        if decision.evidence.merged_at.is_none() && decision.reason != ReasonCode::NoVerifiedMerge {
+            append_detail(
+                decision,
+                "PR merge time: not inspected or not verified".into(),
+            );
+        }
+    }
 }
 
 #[cfg(test)]

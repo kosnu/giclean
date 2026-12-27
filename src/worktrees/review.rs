@@ -1,0 +1,213 @@
+use super::*;
+
+#[derive(Debug, PartialEq, Eq)]
+struct ReviewSnapshot {
+    tree: Worktree,
+    root: PathBuf,
+    admin: PathBuf,
+    root_identity: (u64, u64),
+    admin_identity: (u64, u64),
+    remote: (String, String),
+    merged_at: SystemTime,
+    latest_activity: SystemTime,
+    agent: Option<String>,
+    summary: crate::review::CommitSummary,
+}
+
+fn review_snapshot(
+    requested: &Path,
+    age: Duration,
+    include_detached: bool,
+    ignored_policy: &IgnoredPolicy,
+    progress: &Progress,
+) -> Result<ReviewSnapshot, String> {
+    let current = fs::canonicalize(
+        git_text(&["rev-parse", "--show-toplevel"], progress)?.trim_end_matches('\n'),
+    )
+    .map_err(|_| "cannot verify current worktree")?;
+    let root = fs::canonicalize(requested).map_err(|_| "cannot resolve selected worktree")?;
+    let mut trees = snapshot(include_detached, progress)?;
+    let main = trees.first().ok_or("missing main worktree")?.path.clone();
+    let index = trees
+        .iter()
+        .position(|tree| fs::canonicalize(&tree.path).is_ok_and(|path| path == root))
+        .ok_or("selected worktree not registered")?;
+    let tree = trees.remove(index);
+    if index == 0
+        || root == current
+        || tree.protection.is_some()
+        || tree
+            .branch
+            .as_deref()
+            .is_some_and(|name| matches!(name, "main" | "master" | "production"))
+    {
+        return Err(
+            "main/current/locked/protected or otherwise unsupported worktree; retained".into(),
+        );
+    }
+    let target = Target::Worktree {
+        path: tree.path.clone(),
+        branch: tree.branch.clone(),
+        oid: tree.oid.clone(),
+    };
+    let mut decision = Decision::new(target, ReasonCode::NotInspected);
+    protect_with_agents(&tree, &mut decision);
+    if decision.reason == ReasonCode::AgentActive {
+        return Err("active agent reference; retained".into());
+    }
+    let agent = decision.detail.clone();
+    let admin = private_git_dir(&tree.path, progress)?;
+    let root_identity = crate::review::directory_identity(&root)?;
+    let admin_identity = crate::review::directory_identity(&admin)?;
+    let expected_common = git_text(
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        progress,
+    )?;
+    let actual_common = git_command_text(
+        at(
+            &root,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        ),
+        "rev-parse",
+        progress,
+    )?;
+    if fs::canonicalize(expected_common.trim()).map_err(|_| "cannot verify common directory")?
+        != fs::canonicalize(actual_common.trim())
+            .map_err(|_| "cannot verify selected common directory")?
+        || git_command_text(
+            at(&root, &["rev-parse", "--verify", "HEAD"]),
+            "rev-parse",
+            progress,
+        )?
+        .trim()
+            != tree.oid
+    {
+        return Err("selected worktree identity changed; retained".into());
+    }
+    let remote = crate::latest_remote_head(progress)?;
+    let url = git_text(&["config", "--get", "remote.origin.url"], progress)?;
+    let repo = github_repo(url.trim())?;
+    let cutoff = SystemTime::now()
+        .checked_sub(age)
+        .ok_or("invalid waiting period")?;
+    let branches = crate::branch_snapshot(None, None, progress)?;
+    let reason = inspect_worktree(
+        &tree,
+        &branches,
+        &repo,
+        &remote,
+        (cutoff, &main, ignored_policy),
+        progress,
+        &mut decision,
+    )?;
+    if reason != ReasonCode::InactiveMerged {
+        return Err(format!(
+            "{}; only agent uncertainty can be overridden; retained",
+            reason.as_str()
+        ));
+    }
+    let summary = crate::review::commit_summary(&tree.oid, &remote, progress)?;
+    Ok(ReviewSnapshot {
+        tree,
+        root,
+        admin,
+        root_identity,
+        admin_identity,
+        remote: (remote.branch, remote.oid),
+        merged_at: decision.evidence.merged_at.ok_or("missing merge proof")?,
+        latest_activity: decision
+            .evidence
+            .latest_activity
+            .ok_or("missing activity proof")?,
+        agent,
+        summary,
+    })
+}
+
+pub(crate) fn review_retained(
+    requested: &Path,
+    age: Duration,
+    include_detached: bool,
+    ignored_policy: &IgnoredPolicy,
+    dry_run: bool,
+    out: &mut impl Write,
+    report: &mut RunReport,
+) -> Result<ExitCode, String> {
+    let progress = Progress::start("Reviewing selected worktree...");
+    let initial = review_snapshot(requested, age, include_detached, ignored_policy, &progress)?;
+    progress.finish();
+    let target = Target::Worktree {
+        path: initial.tree.path.clone(),
+        branch: initial.tree.branch.clone(),
+        oid: initial.tree.oid.clone(),
+    };
+    let reason = if initial.agent.as_deref() == Some("codex: no_reference") {
+        ReasonCode::InactiveMerged
+    } else {
+        ReasonCode::AgentUnknown
+    };
+    let mut decision = Decision::new(target.clone(), reason);
+    decision.detail = initial.agent.clone();
+    decision.evidence.merged_at = Some(initial.merged_at);
+    decision.evidence.latest_activity = Some(initial.latest_activity);
+    report.record(decision);
+    writeln!(out, "Worktree {:?}, branch {:?}, HEAD {}\nLatest origin/{}: {}\nVerified merge and age; Git safety checks passed. Agent observation: {}\nDeletion scope: worktree directory and its registration; branch and remote remain.\nWARNING: agent usage may be unknown; confirm no session/process needs this directory. Permitted ignored files are also removed; unreferenced detached commits may become unreachable.", initial.tree.path, initial.tree.branch, initial.tree.oid, initial.remote.0, initial.remote.1, initial.agent.as_deref().unwrap_or("not verified")).map_err(|e| e.to_string())?;
+    initial.summary.print(out).map_err(|e| e.to_string())?;
+    if dry_run || !crate::review::confirm(out)? {
+        writeln!(out, "Nothing deleted.").map_err(|e| e.to_string())?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let progress = Progress::start("Rechecking selected worktree...");
+    let latest = review_snapshot(requested, age, include_detached, ignored_policy, &progress)?;
+    if latest != initial {
+        return Err("worktree or verification state changed; nothing deleted".into());
+    }
+    // Repeat local checks at the deletion boundary, including copies and agents.
+    let trees = snapshot(include_detached, &progress)?;
+    if !trees.iter().any(|tree| tree == &initial.tree)
+        || crate::review::directory_identity(&initial.root)? != initial.root_identity
+        || crate::review::directory_identity(&initial.admin)? != initial.admin_identity
+    {
+        return Err("worktree identity changed; nothing deleted".into());
+    }
+    let main = &trees.first().ok_or("missing main worktree")?.path;
+    let mut check = Decision::new(target.clone(), ReasonCode::NotInspected);
+    let mut matches = ignored::Matches::default();
+    if worktree_safety(
+        &initial.root,
+        main,
+        ignored_policy,
+        &progress,
+        &mut check,
+        &mut matches,
+    )?
+    .is_some()
+        || activity(&initial.root, &progress)? != initial.latest_activity
+    {
+        return Err("worktree files or activity changed; nothing deleted".into());
+    }
+    protect_with_agents(&initial.tree, &mut check);
+    if check.reason == ReasonCode::AgentActive
+        || check.detail != initial.agent
+        || ignored::recheck_copies(&initial.root, main, &matches).is_err()
+    {
+        return Err("worktree agent usage or ignored files changed; nothing deleted".into());
+    }
+    let output = git(&["worktree", "remove", "--"])
+        .arg(&initial.tree.path)
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| e.to_string())?;
+    progress.finish();
+    if !output.status.success() {
+        record_outcome(
+            &mut report.results,
+            &target,
+            Outcome::Failed("worktree removal failed".into()),
+        );
+        return Err("worktree removal failed; inspect repository".into());
+    }
+    record_outcome(&mut report.results, &target, Outcome::Deleted);
+    writeln!(out, "Deleted worktree {:?}.", initial.tree.path).map_err(|e| e.to_string())?;
+    Ok(ExitCode::SUCCESS)
+}

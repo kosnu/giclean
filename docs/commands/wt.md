@@ -41,6 +41,7 @@ Codex の利用状況を worktree ごとに観測し、利用中・判定不能�
 | `--dry-run` | 削除せず候補を確認 |
 | `--explain` | 候補・保持の理由、確認できた時刻、実行結果を表示。単独では削除を止めない |
 | `--interactive` | 端末上で番号をスペース区切りで選択。空入力・`q`・EOF・確認の拒否でキャンセル |
+| `--review-retained PATH` | 保留 worktree をパス指定で個別確認。エージェント利用状況の不明だけを明示的に許可 |
 | `--include-detached` | 対応 PR の先端またはマージ結果と HEAD が完全一致する detached worktree も検査 |
 | `--allow-ignored <path>` | 削除してよい ignored ファイルの worktree 相対パス。繰り返し指定可能 |
 | `--no-ignored-policy` | 設定の ignored 許可リストを今回だけ無効化 |
@@ -48,6 +49,17 @@ Codex の利用状況を worktree ごとに観測し、利用中・判定不能�
 | `--help` | ヘルプ。`-h` は時間指定 |
 
 `--interactive` は `--dry-run`・JSON 出力・パイプと併用できません。選択や追加オプションは、取り込み確認・待機時間・その他の保護を解除しません。
+
+### 保留 worktree の利用状況を個別に判断する
+
+```sh
+giclean wt -d 3 --review-retained /path/to/worktree --dry-run
+giclean wt -d 3 --review-retained /path/to/worktree
+```
+
+先端・ブランチ・最新 origin に対するコミットと差分件数、エージェントの観測状態、削除範囲を表示します。エージェントの判定が不明でも、本人が使用していないと判断できる場合に限り、端末で `discard` と入力してその worktree だけを削除できます。取得できた利用中の参照、主・現在・ロック済み、保護ブランチ、未確認の取り込み、待機期間、変更や Git 操作・不明な index などの保護は解除しません。確認の前後に状態を照合し、変更があれば中止します。worktree ディレクトリと登録（許可済み ignored ファイルを含む）が消え、ブランチは残ります。非対話環境、EOF、取消では削除しません。JSON・`--interactive`・`batch` との併用はできません。
+
+`--explain` では保持理由に加え、安全に確認できた別の保持条件や、検査できなかった項目も表示します。
 
 ### ignored ファイルを許可する場合
 

@@ -4,19 +4,21 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io;
+mod review;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime};
 
 const HELP: &str = "giclean wt prune — Remove stale Git worktree registrations only
 
-Usage: giclean wt prune (-d <days> | -h <hours>) (--dry-run | --execute) [--skip-retained] [--allow-squash-history-loss]
+Usage: giclean wt prune (-d <days> | -h <hours>) (--dry-run | --execute) [--skip-retained] [--allow-squash-history-loss] [--review-retained NAME]
 
   -d, --days <days>    Wait this many days since registration activity
   -h, --hours <hours>  Wait this many hours since registration activity
   --dry-run           Preview candidates without removing registrations
-  --execute           Remove registrations without confirmation
+  --execute           Remove verified registrations (individual review requires confirmation)
   --skip-retained     Skip unsafe/recent registrations; prune safe ones only
+  --review-retained NAME  Review exactly one registration; confirm discard in terminal
   --allow-squash-history-loss
                       Permit detached registrations with fully integrated changes;
                       original commit history may become unreachable
@@ -31,8 +33,8 @@ By default all prunable registrations must pass: one unsafe or recent registrati
 blocks the entire operation. --skip-retained selects safe stale registrations
 only; skipped registrations and their reasons are reported. Structural uncertainty
 still stops everything. Unique history is retained unless explicitly allowed and
-verified against the latest origin default branch. Staged changes, unique history
-outside HEAD ancestry, and unverifiable metadata are always retained. Stop other Git/worktree operations while executing; Git offers no atomic scoped prune API.
+verified against the latest origin default branch. Automatic cleanup retains staged changes and unique history outside HEAD ancestry.
+Unverifiable metadata remains protected. Individual review requires explicit confirmation. Stop other Git/worktree operations while executing; Git offers no atomic scoped prune API.
 ";
 
 pub fn hook(args: &[OsString]) -> Option<ExitCode> {
@@ -73,10 +75,20 @@ fn run(args: &[OsString]) -> Result<(), String> {
     let mut execute = None;
     let mut skip_retained = false;
     let mut allow_squash = false;
+    let mut review_name = None;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.to_str() {
             Some("--skip-retained") if !skip_retained => skip_retained = true,
+            Some("--review-retained") if review_name.is_none() => {
+                review_name = Some(
+                    iter.next()
+                        .and_then(|v| v.to_str())
+                        .filter(|v| !v.is_empty())
+                        .ok_or("missing registration name")?
+                        .to_owned(),
+                );
+            }
             Some("--allow-squash-history-loss") if !allow_squash => allow_squash = true,
             Some("--dry-run" | "--execute") if execute.is_none() => {
                 execute = Some(arg == "--execute")
@@ -102,6 +114,16 @@ fn run(args: &[OsString]) -> Result<(), String> {
     }
     let age = age.ok_or(HELP)?;
     let execute = execute.ok_or(HELP)?;
+    if let Some(name) = review_name {
+        if skip_retained || allow_squash {
+            return Err("--review-retained cannot be combined with --skip-retained or --allow-squash-history-loss".into());
+        }
+        if execute {
+            crate::review::require_terminal()?;
+        }
+        crate::review::require_repository_environment()?;
+        return review::review_registration(&name, age, execute);
+    }
     if allow_squash {
         // The shared br inclusion check must inspect the same repository and
         // object store as the explicitly bound registration commands.
@@ -127,12 +149,24 @@ fn run(args: &[OsString]) -> Result<(), String> {
             }
         }
     }
-    let initial = inspect(age, skip_retained, execute, allow_squash)?;
+    let initial = inspect(age, skip_retained, execute, allow_squash, !execute)?;
     for (name, reason) in &initial.retained {
         eprintln!(
             "Retained registration {name}: {}",
             reason.replace("; entire operation retained", "")
         );
+    }
+    if !execute {
+        for name in initial.retained.keys() {
+            if let Ok(target) = review::review_target(&initial, name, age, false) {
+                eprintln!("  registration {name:?}: {}", target.1.description());
+            } else {
+                eprintln!("  registration {name:?}: additional history/index checks not verified");
+            }
+        }
+        if !skip_retained && !initial.retained.is_empty() {
+            return Err("one or more registrations retained; entire operation retained".into());
+        }
     }
     if initial.candidates.is_empty() {
         println!("No stale registrations to prune.");
@@ -167,12 +201,12 @@ fn run(args: &[OsString]) -> Result<(), String> {
     }
     // Re-read *all* registrations and their contents, refs and Git's own prune
     // preview, not just the selected entries, immediately before execution.
-    let current = inspect(age, skip_retained, true, allow_squash)?;
+    let current = inspect(age, skip_retained, true, allow_squash, false)?;
     if initial != current {
         return Err("repository changed during verification; nothing pruned".into());
     }
     if skip_retained {
-        selective_prune(&initial, age, allow_squash)?;
+        selective_prune(&initial, age, allow_squash, false)?;
     } else {
         if !initial.losses.is_empty() {
             // The extra remote proof is checked immediately before the
@@ -201,7 +235,7 @@ fn run(args: &[OsString]) -> Result<(), String> {
     Ok(())
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 struct Target {
     admin: PathBuf,
     workpath: PathBuf,
@@ -238,7 +272,12 @@ fn directory_identity(_path: &Path) -> Result<(u64, u64), String> {
     Err("selective registration cleanup is unsupported on this platform".into())
 }
 
-fn selective_prune(initial: &Snapshot, age: Duration, allow_squash: bool) -> Result<(), String> {
+fn selective_prune(
+    initial: &Snapshot,
+    age: Duration,
+    allow_squash: bool,
+    single_review: bool,
+) -> Result<(), String> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     verify_parents(initial)?;
@@ -294,7 +333,7 @@ fn selective_prune(initial: &Snapshot, age: Duration, allow_squash: bool) -> Res
             isolated_names.insert(name.clone());
             verify_isolated(initial, name, target, &quarantine, quarantine_identity)?;
         }
-        verify_remaining(initial, age, allow_squash)?;
+        verify_remaining(initial, age, allow_squash, single_review)?;
         for (name, target) in &initial.targets {
             verify_isolated(initial, name, target, &quarantine, quarantine_identity)?;
         }
@@ -302,8 +341,21 @@ fn selective_prune(initial: &Snapshot, age: Duration, allow_squash: bool) -> Res
         // metadata after validating it, never a recorded working directory.
         // This is not a lock against concurrent writers holding open files.
         for (name, target) in &initial.targets {
-            verify_remaining(initial, age, allow_squash)?;
+            verify_remaining(initial, age, allow_squash, single_review)?;
             verify_isolated(initial, name, target, &quarantine, quarantine_identity)?;
+            if single_review
+                && giclean::agents::inspect(
+                    &target.workpath,
+                    &[&giclean::agents::codex::CodexDetector],
+                )
+                .protection()
+                    == giclean::agents::Protection::Active
+            {
+                return Err("active agent reference; isolated registration retained".into());
+            }
+            if single_review {
+                verify_isolated(initial, name, target, &quarantine, quarantine_identity)?;
+            }
             fs::remove_dir_all(quarantine.join(name)).map_err(|e| e.to_string())?;
             removed_names.insert(name.clone());
         }
@@ -321,9 +373,14 @@ fn selective_prune(initial: &Snapshot, age: Duration, allow_squash: bool) -> Res
     })
 }
 
-fn verify_remaining(initial: &Snapshot, age: Duration, allow_squash: bool) -> Result<(), String> {
+fn verify_remaining(
+    initial: &Snapshot,
+    age: Duration,
+    allow_squash: bool,
+    single_review: bool,
+) -> Result<(), String> {
     verify_parents(initial)?;
-    let current = inspect(age, true, true, allow_squash)?;
+    let current = inspect(age, true, true, allow_squash, false)?;
     let expected_files: Vec<_> = initial
         .files
         .iter()
@@ -340,8 +397,8 @@ fn verify_remaining(initial: &Snapshot, age: Duration, allow_squash: bool) -> Re
         || current.ref_state != initial.ref_state
         || current.remote != initial.remote
         || current.files != expected_files
-        || current.retained != initial.retained
-        || !current.candidates.is_empty()
+        || (!single_review
+            && (current.retained != initial.retained || !current.candidates.is_empty()))
     {
         return Err("repository changed after isolation".into());
     }
@@ -425,6 +482,7 @@ fn inspect(
     skip_retained: bool,
     keep_contents: bool,
     allow_squash: bool,
+    collect_retained: bool,
 ) -> Result<Snapshot, String> {
     let common = git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
     if git(&["rev-parse", "--is-shallow-repository"])?.trim() != "false"
@@ -577,7 +635,7 @@ fn inspect(
             }
             Ok(None) => {}
             Err(error) => {
-                if skip_retained {
+                if skip_retained || collect_retained {
                     result.retained.insert(name, error);
                     continue;
                 }
@@ -708,38 +766,7 @@ fn verify_commits(
     refs: &str,
     allow_squash: Option<(&OriginProof, &crate::Progress)>,
 ) -> Result<Option<HistoryLoss>, String> {
-    // Validate before any command opens this registration as a repository.
-    // Per-worktree config is loaded before -c overrides, including includes.
-    if path.join("config.worktree").exists() {
-        verify_worktree_config(&path.join("config.worktree"))?;
-    }
-    for entry in fs::read_dir(path).map_err(|e| e.to_string())? {
-        let name = entry.map_err(|e| e.to_string())?.file_name();
-        if name == "info" && sparse_checkout_only(&path.join(&name))? {
-            continue;
-        }
-        if name == "refs" && empty_directories(&path.join(&name))? {
-            continue;
-        }
-        if ![
-            "HEAD",
-            "index",
-            "commondir",
-            "gitdir",
-            "logs",
-            "ORIG_HEAD",
-            "COMMIT_EDITMSG",
-            "config.worktree",
-            "FETCH_HEAD",
-        ]
-        .iter()
-        .any(|allowed| name == *allowed)
-        {
-            return Err(format!(
-                "operation state or unknown registration metadata {name:?}; retained"
-            ));
-        }
-    }
+    verify_metadata(path, false)?;
     // --git-dir alone does not override GIT_INDEX_FILE or GIT_COMMON_DIR.
     // Bind every registration inspection to its own metadata/object database,
     // not to repo-local overrides inherited from the invoking Git process.
@@ -757,38 +784,7 @@ fn verify_commits(
         &["diff-index", "--cached", "--quiet", head.trim(), "--"],
     )
     .map_err(|_| "staged or unverifiable index; retained")?;
-    let mut commits = BTreeSet::from([head.trim().to_owned()]);
-    add_fetch_heads(path, &mut commits)?;
-    match fs::read_to_string(path.join("ORIG_HEAD")) {
-        Ok(orig) => {
-            commits.insert(orig.trim().into());
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(_) => return Err("unreadable ORIG_HEAD; retained".into()),
-    }
-    let logs = path.join("logs");
-    if logs.exists() {
-        for entry in fs::read_dir(&logs).map_err(|e| e.to_string())? {
-            if entry.map_err(|e| e.to_string())?.file_name() != "HEAD" {
-                return Err("unknown worktree reflog; retained".into());
-            }
-        }
-        let log = fs::read_to_string(logs.join("HEAD")).map_err(|_| "unreadable reflog")?;
-        for line in log.lines() {
-            let ids: Vec<_> = line.split_whitespace().take(2).collect();
-            if ids.len() != 2 {
-                return Err("invalid reflog; retained".into());
-            }
-            for id in ids {
-                if !id.bytes().all(|b| b == b'0') {
-                    commits.insert(id.into());
-                }
-            }
-        }
-    }
-    if commits.iter().any(|id| !crate::valid_oid(id)) {
-        return Err("invalid registered commit; retained".into());
-    }
+    let commits = registered_history(path, head.trim())?;
     let mut args = vec!["rev-list", "--max-count=1"];
     args.extend(commits.iter().map(String::as_str));
     args.push("--not");
@@ -871,6 +867,85 @@ fn verify_commits(
         head: head.to_owned(),
         commits: lost,
     }))
+}
+
+fn verify_metadata(path: &Path, allow_merge: bool) -> Result<(), String> {
+    // Validate before any command opens this registration as a repository.
+    // Per-worktree config is loaded before -c overrides, including includes.
+    if path.join("config.worktree").exists() {
+        verify_worktree_config(&path.join("config.worktree"))?;
+    }
+    for entry in fs::read_dir(path).map_err(|e| e.to_string())? {
+        let name = entry.map_err(|e| e.to_string())?.file_name();
+        if name == "info" && sparse_checkout_only(&path.join(&name))? {
+            continue;
+        }
+        if name == "refs" && empty_directories(&path.join(&name))? {
+            continue;
+        }
+        if allow_merge
+            && ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE"]
+                .iter()
+                .any(|allowed| name == *allowed)
+        {
+            continue;
+        }
+        if ![
+            "HEAD",
+            "index",
+            "commondir",
+            "gitdir",
+            "logs",
+            "ORIG_HEAD",
+            "COMMIT_EDITMSG",
+            "config.worktree",
+            "FETCH_HEAD",
+        ]
+        .iter()
+        .any(|allowed| name == *allowed)
+        {
+            return Err(format!(
+                "operation state or unknown registration metadata {name:?}; retained"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn registered_history(path: &Path, head: &str) -> Result<BTreeSet<String>, String> {
+    let mut commits = BTreeSet::from([head.to_owned()]);
+    add_fetch_heads(path, &mut commits)?;
+    match fs::read_to_string(path.join("ORIG_HEAD")) {
+        Ok(orig) => {
+            commits.insert(orig.trim().into());
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => return Err("unreadable ORIG_HEAD; retained".into()),
+    }
+    let logs = path.join("logs");
+    if logs.exists() {
+        for entry in fs::read_dir(&logs).map_err(|e| e.to_string())? {
+            if entry.map_err(|e| e.to_string())?.file_name() != "HEAD" {
+                return Err("unknown worktree reflog; retained".into());
+            }
+        }
+        let log = fs::read_to_string(logs.join("HEAD")).map_err(|_| "unreadable reflog")?;
+        for line in log.lines() {
+            let ids: Vec<_> = line.split_whitespace().take(2).collect();
+            if ids.len() != 2 {
+                return Err("invalid reflog; retained".into());
+            }
+            for id in ids {
+                if !id.bytes().all(|b| b == b'0') {
+                    commits.insert(id.into());
+                }
+            }
+        }
+    }
+    if commits.iter().any(|id| !crate::valid_oid(id)) {
+        return Err("invalid registered commit; retained".into());
+    }
+    Ok(commits)
 }
 
 // FETCH_HEAD can be the only remaining name for a fetched commit. Include

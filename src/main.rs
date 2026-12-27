@@ -16,6 +16,7 @@ mod global_options;
 mod json;
 mod progress;
 mod render;
+mod review;
 mod selection;
 mod ssh;
 #[cfg(unix)]
@@ -60,11 +61,12 @@ merge exactly matches an entire historical integration tree.
 Options:
   --format text|json  Select output format (default: text)
   --interactive  Select individual candidates in a terminal
+  --review-retained NAME  Inspect and explicitly discard one local branch
   --dry-run   Show deletion candidates only
   --explain   Explain decisions, including kept branches
   -h, --help  Show help
 
-Deletes without confirmation unless --interactive is used.
+Deletes without confirmation unless --interactive or --review-retained is used.
 Use --dry-run --explain to preview with reasons.
 Does not fetch automatically. GitHub CLI is not required.
 ";
@@ -156,6 +158,9 @@ fn main() -> ExitCode {
 }
 
 fn run(args: Vec<OsString>, report: &mut RunReport, policy: worktrees::IgnoredPolicy) -> ExitCode {
+    if let Some(status) = review::hook(&args, report, &policy) {
+        return status;
+    }
     if let Some(status) = selection::hook(&args, report, &policy) {
         return status;
     }
@@ -179,6 +184,7 @@ fn run(args: Vec<OsString>, report: &mut RunReport, policy: worktrees::IgnoredPo
         &action,
         Action::Branches { explain: true, .. } | Action::Worktrees { explain: true, .. }
     );
+    report.explain_details = show_explanation && format == OutputFormat::Text;
     let result = match action {
         Action::Repositories(options) => discovery::run(&options, &mut out),
         Action::RepositoriesHelp => write!(out, "{}", discovery::HELP)
@@ -877,10 +883,25 @@ fn inspect_branches(progress: &Progress, report: &mut RunReport) -> Result<Vec<B
     let mut initial = branch_snapshot(None, None, progress)?;
     initial.retain(|_, branch| {
         let protection = branch.protection();
-        report.record(Decision::new(
+        let mut decision = Decision::new(
             branch.target(),
             protection.unwrap_or(ReasonCode::NotInspected),
-        ));
+        );
+        if report.explain_details && protection.is_some() {
+            let mut observations = Vec::new();
+            if branch.in_use {
+                observations.push("branch is checked out in a worktree");
+            }
+            if branch.symbolic {
+                observations.push("symbolic branch reference");
+            }
+            if matches!(branch.name.as_str(), "main" | "master" | "production") {
+                observations.push("protected branch name");
+            }
+            observations.push("merge inclusion: not inspected (protected)");
+            decision.detail = Some(observations.join("; "));
+        }
+        report.record(decision);
         protection.is_none()
     });
     if initial.is_empty() {

@@ -1036,3 +1036,53 @@ fn interactive_wt_resolves_config_before_selection_and_cli_age_wins() {
         assert!(repo.exists("topic"));
     }
 }
+
+#[test]
+fn individual_worktree_review_overrides_only_explicit_agent_uncertainty() {
+    for case in ["discard", "cancel", "changed", "active", "dirty"] {
+        let repo = Repo::wt();
+        let (tip, merged, tree) = repo.topic("topic", Some("merge"));
+        repo.pr(&tip, "topic", &merged, old_time());
+        let (_, _, other) = repo.topic("other", Some("merge"));
+        fs::create_dir(repo.root.join(".codex")).unwrap();
+        if case == "active" {
+            fs::write(
+                repo.root.join("cwd-fixture"),
+                tree.as_os_str().as_encoded_bytes(),
+            )
+            .unwrap();
+        }
+        if case == "dirty" {
+            fs::write(tree.join("private"), "SECRET").unwrap();
+        }
+        let args = ["wt", "-d", "3", "--review-retained", tree.to_str().unwrap()];
+        let preview = repo.wt_cli().args(args).arg("--dry-run").output().unwrap();
+        if matches!(case, "active" | "dirty") {
+            assert!(!preview.status.success(), "{}", text(&preview.stdout));
+            assert!(tree.exists());
+            continue;
+        }
+        assert_success(&preview);
+        assert!(text(&preview.stdout).contains("incomplete_coverage"));
+        assert!(!repo.wt_cli().args(args).output().unwrap().status.success());
+        let mutation = if case == "changed" {
+            format!("printf changed > {}/new-file", quote(&tree))
+        } else {
+            String::new()
+        };
+        let output = super::manual_interactive(
+            &repo.wt_cli(),
+            &args,
+            &mutation,
+            if case == "cancel" { "" } else { "discard" },
+        );
+        assert_eq!(
+            output.status.success(),
+            case != "changed",
+            "{}",
+            text(&output.stdout)
+        );
+        assert_eq!(tree.exists(), case != "discard");
+        assert!(repo.exists("topic") && other.exists());
+    }
+}

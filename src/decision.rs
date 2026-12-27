@@ -175,6 +175,8 @@ impl Decision {
 /// Retained by the caller even when inspection/execution returns an error.
 #[derive(Clone, Debug, Default)]
 pub struct RunReport {
+    /// Text explanation requests may collect independent read-only observations.
+    pub explain_details: bool,
     pub decisions: Vec<Decision>,
     pub results: Vec<ExecutionResult>,
     pub error: Option<String>,
