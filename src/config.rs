@@ -76,7 +76,13 @@ impl Config {
         while i < args.len() {
             let takes_value = matches!(
                 args[i].to_str(),
-                Some("--max-depth" | "--exclude" | "--format" | "--allow-ignored")
+                Some(
+                    "--max-depth"
+                        | "--exclude"
+                        | "--format"
+                        | "--allow-ignored"
+                        | "--ignored-policy"
+                )
             ) || (wt
                 && matches!(args[i].to_str(), Some("--days" | "--hours" | "-d" | "-h")));
             if takes_value && i + 1 == args.len() {
@@ -99,7 +105,7 @@ impl Config {
                     age = true;
                     i += 1;
                 }
-                Some("--format" | "--allow-ignored") => {
+                Some("--format" | "--allow-ignored" | "--ignored-policy") => {
                     i += 1;
                 }
                 Some(s) if s.starts_with('-') => {}

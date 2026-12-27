@@ -22,7 +22,7 @@ giclean batch wt --days 3 --execute ~/dev                # 確認なしで削除
 
 - シンボリックリンクをたどらず、bare リポジトリは処理しません。
 - 同じリポジトリの worktree は重複して処理しません。探索範囲内の主 worktree を優先しますが、現在いる worktree の保護は維持します。
-- `wt` の `--include-detached` は使えます。`--format json` で [リポジトリごとの判定と実行結果](../json-output.md#batch-wt-の-json) を取得できます。`--allow-ignored`・`--interactive` は使えません。必要なら各リポジトリで単体のコマンドを実行してください。
+- `wt` の `--include-detached` は使えます。`--format json` で [リポジトリごとの判定と実行結果](../json-output.md#batch-wt-の-json) を取得できます。`--allow-ignored`・`--ignored-policy`・`--interactive` は使えません。必要なら各リポジトリで単体のコマンドを実行してください。
 
 ## 出力と失敗時の動作
 

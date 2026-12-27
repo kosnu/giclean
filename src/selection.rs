@@ -37,7 +37,9 @@ fn interactive_positions(args: &[OsString]) -> Vec<usize> {
             || (worktrees
                 && matches!(
                     arg,
-                    Some("-d" | "--days" | "-h" | "--hours" | "--allow-ignored")
+                    Some(
+                        "-d" | "--days" | "-h" | "--hours" | "--allow-ignored" | "--ignored-policy"
+                    )
                 ));
         index += if takes_value { 2 } else { 1 };
     }
@@ -114,13 +116,13 @@ fn execute(
         Action::Worktrees {
             age,
             include_detached,
-            allow_ignored,
+            ignored_policy,
             ..
         } => crate::worktrees::execute(
             *age,
             dry_run,
             *include_detached,
-            allow_ignored,
+            ignored_policy,
             selected,
             out,
             report,
@@ -202,6 +204,7 @@ mod tests {
             "-h",
             "--hours",
             "--allow-ignored",
+            "--ignored-policy",
         ] {
             let args: Vec<OsString> = ["wt", option, "--interactive"]
                 .into_iter()

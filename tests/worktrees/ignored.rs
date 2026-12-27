@@ -130,3 +130,284 @@ fn explicit_ignored_paths_reject_unsafe_arguments() {
         );
     }
 }
+
+fn policy(repo: &Repo, text: &str) -> PathBuf {
+    let path = repo.root.join("ignored.conf");
+    fs::write(&path, text).unwrap();
+    path
+}
+
+fn copy_fixture() -> (Repo, PathBuf, PathBuf) {
+    let (repo, tree) = fixture();
+    fs::write(repo.work.join(".git/info/exclude"), "cache/\n.env\n").unwrap();
+    fs::write(repo.work.join(".env"), b"dummy-value\0\n").unwrap();
+    fs::write(tree.join(".env"), b"dummy-value\0\n").unwrap();
+    repo.age_tree(&tree);
+    let file = policy(
+        &repo,
+        "regenerable = cache/generated\nsame-as-main = .env\n",
+    );
+    (repo, tree, file)
+}
+
+#[test]
+fn policy_is_explicit_and_only_regenerable_paths_need_no_copy() {
+    let (repo, tree) = fixture();
+    let file = policy(&repo, "regenerable = cache/generated\n");
+    assert!(
+        checked(repo.wt_cli().args(["wt", "-d", "3", "--dry-run"]))
+            .stdout
+            .is_empty()
+    );
+    let preview = checked(
+        repo.wt_cli()
+            .args([
+                "wt",
+                "-d",
+                "3",
+                "--dry-run",
+                "--explain",
+                "--ignored-policy",
+            ])
+            .arg(&file),
+    );
+    let out = text(&preview.stdout);
+    assert!(out.contains("candidate:"), "{out}");
+    assert!(out.contains("same_as_main=0"), "{out}");
+    let result = checked(
+        repo.wt_cli()
+            .args(["wt", "-d", "3", "--ignored-policy"])
+            .arg(&file),
+    );
+    assert!(text(&result.stdout).contains("deleted"));
+    assert!(!tree.exists());
+}
+
+#[test]
+fn policy_identical_copy_and_cli_allowance_preserve_primary_file() {
+    let (repo, tree, file) = copy_fixture();
+    // CLI regenerable entries are additive. A same-as-main entry stays strict.
+    fs::write(&file, "same-as-main = .env\n").unwrap();
+    let mut args = repo.wt_cli();
+    args.args(["wt", "-d", "3", "--ignored-policy"])
+        .arg(&file)
+        .args([
+            "--allow-ignored",
+            "cache/generated",
+            "--dry-run",
+            "--explain",
+        ]);
+    let preview = checked(&mut args);
+    let out = text(&preview.stdout);
+    assert!(out.contains("candidate:"), "{out}");
+    assert!(out.contains("same_as_main=1"), "{out}");
+    assert!(!out.contains("dummy-value"), "{out}");
+    let result = checked(
+        repo.wt_cli()
+            .args(["wt", "-d", "3", "--ignored-policy"])
+            .arg(&file)
+            .args(["--allow-ignored", "cache/generated"]),
+    );
+    assert!(text(&result.stdout).contains("deleted"));
+    assert!(!tree.exists());
+    assert_eq!(
+        fs::read(repo.work.join(".env")).unwrap(),
+        b"dummy-value\0\n"
+    );
+    assert!(repo.exists("topic"));
+}
+
+#[test]
+fn policy_retains_mismatched_missing_nonregular_and_unapproved_files() {
+    for (case, reason) in [
+        ("different", "different_from_main"),
+        ("missing", "main_missing"),
+        ("directory", "not_regular"),
+        ("mixed", "not_allowed"),
+        ("no_default", "not_allowed"),
+        ("dirty", "local changes"),
+        ("untracked", "local changes"),
+        ("nested", "nested_repository"),
+    ] {
+        let (repo, tree, file) = copy_fixture();
+        match case {
+            "different" => fs::write(tree.join(".env"), b"other-value\0\n").unwrap(),
+            "missing" => fs::remove_file(repo.work.join(".env")).unwrap(),
+            "directory" => {
+                fs::remove_file(repo.work.join(".env")).unwrap();
+                fs::create_dir(repo.work.join(".env")).unwrap();
+            }
+            "mixed" => fs::write(tree.join("cache/personal"), "private-dummy").unwrap(),
+            "no_default" => fs::write(&file, "regenerable=cache/generated\n").unwrap(),
+            "dirty" => fs::write(tree.join("topic"), "changed").unwrap(),
+            "untracked" => fs::write(tree.join("new"), "private-dummy").unwrap(),
+            "nested" => fs::create_dir(tree.join("cache/generated/.git")).unwrap(),
+            _ => unreachable!(),
+        }
+        repo.age_tree(&tree);
+        let mut command = repo.wt_cli();
+        command
+            .args(["wt", "-d", "3", "--ignored-policy"])
+            .arg(&file)
+            .arg("--explain");
+        if case != "no_default" {
+            command.args(["--allow-ignored", ".env"]);
+        }
+        let output = checked(&mut command);
+        let out = text(&output.stdout);
+        assert!(tree.exists(), "{case}: {out}");
+        assert!(out.contains(reason), "{case}: {out}");
+        assert!(
+            !out.contains("dummy-value")
+                && !out.contains("other-value")
+                && !out.contains("private-dummy"),
+            "{out}"
+        );
+    }
+}
+
+#[test]
+fn policy_rechecks_either_copy_after_remote_lookup_even_with_old_mtime() {
+    for change_main in [false, true] {
+        let (repo, tree, file) = copy_fixture();
+        let changed = if change_main { &repo.work } else { &tree };
+        fs::write(
+            repo.root.join("gh-action"),
+            format!(
+                "printf 'other-value' > {}/.env\ntouch -t 202001010000 {}/.env",
+                quote(changed),
+                quote(changed)
+            ),
+        )
+        .unwrap();
+        let output = checked(
+            repo.wt_cli()
+                .args(["wt", "-d", "3", "--ignored-policy"])
+                .arg(&file)
+                .arg("--explain"),
+        );
+        assert!(tree.exists());
+        assert!(text(&output.stdout).contains("different_from_main"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn same_as_main_refuses_symlink_paths_and_unreadable_copy() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    for side in ["candidate", "main", "main-parent", "unreadable"] {
+        let (repo, tree, file) = copy_fixture();
+        let reason = if side == "main-parent" {
+            fs::create_dir_all(tree.join("cache/settings")).unwrap();
+            fs::write(tree.join("cache/settings/local"), b"dummy").unwrap();
+            fs::create_dir(repo.work.join("external")).unwrap();
+            fs::write(repo.work.join("external/local"), b"dummy").unwrap();
+            fs::create_dir(repo.work.join("cache")).unwrap();
+            symlink(repo.work.join("external"), repo.work.join("cache/settings")).unwrap();
+            fs::write(&file, "regenerable=cache/generated\nsame-as-main=.env\nsame-as-main=cache/settings/local\n").unwrap();
+            "symlink"
+        } else if side == "unreadable" {
+            fs::set_permissions(repo.work.join(".env"), fs::Permissions::from_mode(0o000)).unwrap();
+            if fs::File::open(repo.work.join(".env")).is_ok() {
+                // Privileged test environments cannot exercise this failure.
+                continue;
+            }
+            "unreadable"
+        } else {
+            let base = if side == "main" { &repo.work } else { &tree };
+            fs::rename(base.join(".env"), repo.root.join("other")).unwrap();
+            symlink(repo.root.join("other"), base.join(".env")).unwrap();
+            "symlink"
+        };
+        repo.age_tree(&tree);
+        let output = checked(
+            repo.wt_cli()
+                .args(["wt", "-d", "3", "--ignored-policy"])
+                .arg(&file)
+                .arg("--explain"),
+        );
+        let out = text(&output.stdout);
+        assert!(tree.exists(), "{side}: {out}");
+        assert!(out.contains(reason), "{side}: {out}");
+    }
+}
+
+#[test]
+fn malformed_or_missing_policy_fails_before_deletion() {
+    let (repo, tree) = fixture();
+    for content in [
+        "regenerable=../cache",
+        "same-as-main=cache/.git",
+        "unknown=cache",
+        "regenerable=",
+        "same-as-main=/tmp/x",
+    ] {
+        let file = policy(&repo, content);
+        let output = repo
+            .wt_cli()
+            .args(["wt", "-d", "3", "--ignored-policy"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{content}");
+        assert!(tree.exists());
+    }
+    let output = repo
+        .wt_cli()
+        .args(["wt", "-d", "3", "--ignored-policy"])
+        .arg(repo.root.join("missing"))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(tree.exists());
+}
+
+#[test]
+fn policy_rechecks_copy_after_final_agent_observation() {
+    let (repo, tree, file) = copy_fixture();
+    // The merge lookup occurs after initial local inspection. Observe a clear
+    // agent census, but change the primary copy during that final observation.
+    let home = repo.root.join("codex-present");
+    fs::create_dir(&home).unwrap();
+    executable(
+        &repo.root.join("bin/ps"),
+        &format!(
+            r#"#!/bin/sh
+set -eu
+if [ -s "$TEST_GH_ROOT/gh-calls" ]; then printf 'changed' > {}/.env; fi
+printf '2 ps\n'
+"#,
+            quote(&repo.work)
+        ),
+    );
+    let output = checked(
+        repo.wt_cli()
+            .env("CODEX_HOME", &home)
+            .args(["wt", "-d", "3", "--ignored-policy"])
+            .arg(&file)
+            .arg("--explain"),
+    );
+    let out = text(&output.stdout);
+    assert!(tree.exists(), "{out}");
+    assert!(out.contains("different_from_main"), "{out}");
+    assert_eq!(fs::read(repo.work.join(".env")).unwrap(), b"changed");
+}
+
+#[test]
+fn policy_and_standard_config_compose_without_implicit_permissions() {
+    let (repo, tree, _) = copy_fixture();
+    let defaults = repo.root.join("defaults.conf");
+    fs::write(&defaults, "wt-days=3\n").unwrap();
+    // A flag-shaped file name is a value, not another command option.
+    let file = repo.work.join("--format");
+    fs::write(&file, "regenerable=cache/generated\nsame-as-main=.env\n").unwrap();
+    let preview = checked(repo.wt_cli().arg("--config").arg(&defaults).args([
+        "wt",
+        "--ignored-policy",
+        "--format",
+        "--dry-run",
+        "--explain",
+    ]));
+    assert!(text(&preview.stdout).contains("candidate:"));
+    assert!(tree.exists());
+}

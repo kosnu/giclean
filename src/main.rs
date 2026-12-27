@@ -78,7 +78,7 @@ enum Action {
     Worktrees {
         age: std::time::Duration,
         include_detached: bool,
-        allow_ignored: Vec<std::path::PathBuf>,
+        ignored_policy: worktrees::IgnoredPolicy,
         dry_run: bool,
         explain: bool,
     },
@@ -204,7 +204,7 @@ fn run(args: Vec<OsString>, report: &mut RunReport) -> ExitCode {
             age,
             dry_run,
             include_detached,
-            allow_ignored,
+            ignored_policy,
             ..
         } => {
             if format == OutputFormat::Json {
@@ -212,7 +212,7 @@ fn run(args: Vec<OsString>, report: &mut RunReport) -> ExitCode {
                     age,
                     dry_run,
                     include_detached,
-                    &allow_ignored,
+                    &ignored_policy,
                     &mut io::sink(),
                     report,
                 );
@@ -222,7 +222,7 @@ fn run(args: Vec<OsString>, report: &mut RunReport) -> ExitCode {
                     age,
                     dry_run,
                     include_detached,
-                    &allow_ignored,
+                    &ignored_policy,
                     &mut out,
                     report,
                 )
@@ -273,8 +273,13 @@ fn parse_options(args: impl Iterator<Item = OsString>) -> Result<(Action, Output
                 _ => return Err("--format requires text or json".into()),
             });
         } else {
-            let takes_value =
-                worktrees && matches!(arg.to_str(), Some("-d" | "--days" | "-h" | "--hours"));
+            let takes_value = worktrees
+                && matches!(
+                    arg.to_str(),
+                    Some(
+                        "-d" | "--days" | "-h" | "--hours" | "--allow-ignored" | "--ignored-policy"
+                    )
+                );
             filtered.push(arg);
             if takes_value && let Some(value) = args.next() {
                 filtered.push(value);

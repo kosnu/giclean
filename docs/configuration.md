@@ -53,7 +53,8 @@ CLI に組み込み既定値と同じ値を指定した場合も、その明示�
 
 ## 安全性
 
-設定は削除の許可ではありません。`--execute`、`--dry-run`、`--include-detached`、`--allow-ignored` は保存できません。
+通常の `--config` は削除の許可ではありません。`--execute`、`--dry-run`、`--include-detached`、`--allow-ignored` は保存できません。
+ignored ファイルを許可するリストは別形式の [`--ignored-policy`](commands/wt.md#ignored-ファイルを許可する場合) で毎回明示してください。通常の設定からは適用しません。
 特に batch の実行モード、`wt prune` の待機時間と実行モードは引き続き毎回明示してください。
 `br` / `wt` の従来の確認なし削除は変わりません。候補確認には必ず `--dry-run --explain` を指定してください。
 `wt` は設定に待機時間があれば CLI で時間を指定せず実行できるため、設定内容を確認して使ってください。
