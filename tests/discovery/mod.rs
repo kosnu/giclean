@@ -564,7 +564,7 @@ fn configured_format_is_shared_by_every_command_and_cli_can_override_it() {
         "br"
     );
     fs::write(&path, "format = \"xml\"\n").unwrap();
-    let invalid = repo.run(&["br", "--format", "text"]);
+    let invalid = repo.run(&["br", "--execute", "--format", "text"]);
     assert_eq!(invalid.status.code(), Some(2));
     assert_eq!(repo.git(&["show-ref"]), before);
 }

@@ -4,7 +4,7 @@
 
 ```sh
 giclean --audit-log /private/logs/preview-001.jsonl br --dry-run
-giclean --audit-log /private/logs/cleanup-001.jsonl wt -d 5
+giclean --audit-log /private/logs/cleanup-001.jsonl wt -d 5 --execute
 ```
 
 親ディレクトリは自分で用意し、他ユーザーが書き換えられない保存先を選ぶ。

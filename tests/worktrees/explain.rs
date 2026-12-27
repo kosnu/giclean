@@ -21,7 +21,11 @@ fn explain_wt_shows_age_proof_and_keeps_dry_run_safe() {
         assert!(output.contains(fragment), "missing {fragment}: {output}");
     }
     assert!(tree.exists());
-    let output = checked(repo.wt_cli().args(["wt", "--explain", "-d", "3"]));
+    let output =
+        checked(
+            repo.wt_cli()
+                .args(["wt", "--execute", "--existing-only", "--explain", "-d", "3"]),
+        );
     assert!(text(&output.stdout).contains(": deleted"));
     assert!(!tree.exists());
     assert!(repo.exists("topic"));
@@ -66,7 +70,14 @@ fn explain_wt_shows_local_changes_recent_activity_and_unknown_pr() {
             }
             _ => {}
         }
-        let output = checked(repo.wt_cli().args(["wt", "-d", "3", "--explain"]));
+        let output = checked(repo.wt_cli().args([
+            "wt",
+            "--execute",
+            "--existing-only",
+            "-d",
+            "3",
+            "--explain",
+        ]));
         assert!(
             text(&output.stdout).contains(expected),
             "{case}: {}",
@@ -80,7 +91,11 @@ fn explain_wt_shows_local_changes_recent_activity_and_unknown_pr() {
 fn explain_wt_primary_only_requires_no_origin() {
     let repo = Repo::new();
     repo.git(&["remote", "remove", "origin"]);
-    let output = checked(repo.cli().args(["wt", "--explain", "-d", "3"]));
+    let output =
+        checked(
+            repo.cli()
+                .args(["wt", "--execute", "--existing-only", "--explain", "-d", "3"]),
+        );
     assert!(text(&output.stdout).contains("primary worktree"));
 }
 
@@ -95,7 +110,14 @@ fn explain_wt_reports_recheck_races_without_removing_changed_tree() {
         repo.root.join("gh-action"),
         format!("case $(/bin/cat \"$TEST_GH_ROOT/gh-calls\") in *{other}*) git worktree lock {};; esac\n", quote(&tree)),
     ).unwrap();
-    let output = checked(repo.wt_cli().args(["wt", "-h", "12", "--explain"]));
+    let output = checked(repo.wt_cli().args([
+        "wt",
+        "--execute",
+        "--existing-only",
+        "-h",
+        "12",
+        "--explain",
+    ]));
     let output = text(&output.stdout);
     assert!(
         output.contains("state changed during inspection or before deletion"),
@@ -112,7 +134,7 @@ fn explain_wt_query_failure_retains_error_exit_and_all_trees() {
     fs::write(repo.root.join("gh-fail"), "").unwrap();
     let output = repo
         .wt_cli()
-        .args(["wt", "-d", "3", "--explain"])
+        .args(["wt", "--execute", "--existing-only", "-d", "3", "--explain"])
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));

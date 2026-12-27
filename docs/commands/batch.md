@@ -5,10 +5,11 @@ giclean batch br --dry-run --explain ~/dev              # 候補と保持理由�
 giclean batch br --execute ~/dev                        # 確認なしで削除
 giclean batch wt --days 3 --dry-run ~/dev ~/work         # worktree の候補を確認
 giclean batch wt --days 3 --execute ~/dev                # 確認なしで削除
-giclean batch wt --days 3 --include-registrations --use-ignored-policy --dry-run ~/dev
+giclean batch wt --days 3 --existing-only --dry-run ~/dev # 実体のみ
+giclean batch wt --days 3 --use-ignored-policy --dry-run ~/dev
 ```
 
-**`--dry-run` または `--execute` のどちらかが必須です。** 発見したリポジトリごとに [br](br.md) / [wt](wt.md) と同じ削除・保護条件を使います。自動 fetch はしません。`batch wt` は既定では実体のある worktree のみを対象とします。`--include-registrations` を明示すると、単体の `wt --dry-run` / `wt --execute` と同じく消失登録も整理します。履歴損失の許可や個別破棄は一括実行できません。github.com の `origin` と認証済み `gh` が必要です。
+**`--dry-run` または `--execute` のどちらかが必須です。** 発見したリポジトリごとに [br](br.md) / [wt](wt.md) と同じ削除・保護条件を使います。自動 fetch はしません。`batch wt` は単体の `wt` と同じく、既定で実体のある worktree と消失登録の両方を扱います。`--existing-only` で実体のみに限定できます。**破壊的変更:** 旧 batch wt の実体のみの動作を維持する場合は `--existing-only` を追加し、廃止された `--include-registrations` を指定していた場合はその指定を外してください。履歴損失の許可や個別破棄は一括実行できません。github.com の `origin` と認証済み `gh` が必要です。
 
 ## 探索する範囲
 

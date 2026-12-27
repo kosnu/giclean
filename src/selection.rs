@@ -69,6 +69,7 @@ fn run(
             .filter(|(i, _)| !positions.contains(i))
             .map(|(_, arg)| arg.clone()),
         policy,
+        crate::Invocation::Interactive,
     )?;
     if format != OutputFormat::Text
         || !matches!(

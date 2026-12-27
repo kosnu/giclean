@@ -16,7 +16,7 @@ giclean wt -h 12 --dry-run            # 待機時間を12時間に指定
 
 作業フォルダを削除せず、消失した worktree の古い登録だけを整理するには、サブコマンド [`giclean wt prune`](wt-prune.md) を使います。`wt --dry-run` / `wt --execute` は両方の対象を扱い、登録だけの処理には `wt prune` を使用します。
 
-**互換性:** 既存の `wt -d 3` のようなモード無指定の呼び出しは、従来どおり実体のある worktree だけを削除します。既存の alias・設定だけで消失登録が新たに削除されることはありません。明示的な `--execute` で両方の整理を選択します。従来と同じ範囲をプレビューするには `--existing-only --dry-run`、明示実行するには `--existing-only --execute` を使います。`--interactive` と `--review-retained` は従来の個別操作のままで、登録個別確認は `wt prune --review-retained` とします。
+**破壊的変更:** 非対話の `wt` は `--dry-run` か `--execute` が必須です。旧 `wt -d 3` と同じ対象を整理するには `wt -d 3 --existing-only --execute` を使います。単体と batch で既定の対象範囲を統一し、両方とも実体と消失登録を扱います。実体のみをプレビューするには `--existing-only --dry-run` を使います。`--interactive` と `--review-retained` は従来の個別操作のままで、登録個別確認は `wt prune --review-retained` とします。
 
 統合実行では両方の候補を事前に検査し、消失登録を選択的に隔離・再検査して整理した後、事前に選んだ実体ありの worktree だけを再検査して削除します。安全確認できない対象は保持し、別の安全な対象を整理します。構造的な検査失敗で処理を停止し、後半の処理失敗時も既に削除したものは戻しません。
 
@@ -58,7 +58,7 @@ Codex の利用状況を worktree ごとに観測し、利用中・判定不能�
 | `--format json` | [JSON 出力](../json-output.md) |
 | `--help` | ヘルプ。`-h` は時間指定 |
 
-`--interactive` は `--dry-run`・統合 `--execute`・JSON 出力・パイプと併用できません。選択や追加オプションは、取り込み確認・待機時間・その他の保護を解除しません。
+`--interactive` は `--dry-run`・`--execute`・JSON 出力・パイプと併用できません。選択や追加オプションは、取り込み確認・待機時間・その他の保護を解除しません。
 
 ### 保留 worktree の利用状況を個別に判断する
 

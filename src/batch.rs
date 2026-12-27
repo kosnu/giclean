@@ -19,7 +19,7 @@ Options:
   --format text|json Output grouped text or JSON
   --days N, --hours N Worktree age options (wt only)
   --include-detached Check detached HEAD merge evidence (wt only)
-  --include-registrations  Also clean stale worktree registrations (wt only)
+  --existing-only       Restrict wt cleanup to existing worktrees (default: both scopes)
   --use-ignored-policy     Apply the resolved user ignored policy (wt only)
   --allow-ignored PATH    Explicitly allow regenerable ignored paths (wt only)
   --allow-ignored-if-same-as-main PATH
@@ -80,7 +80,7 @@ fn parse(args: &[OsString], policy: &crate::worktrees::IgnoredPolicy) -> Result<
     let mut mode = None;
     let mut format_seen = false;
     let mut json = false;
-    let mut registrations = false;
+    let mut existing_only = false;
     let mut use_policy = false;
     let mut args = args[1..].iter();
     while let Some(arg) = args.next() {
@@ -90,9 +90,7 @@ fn parse(args: &[OsString], policy: &crate::worktrees::IgnoredPolicy) -> Result<
                 break;
             }
             Some("--dry-run" | "--execute") => {
-                if mode.replace(arg == "--dry-run").is_some() {
-                    return Err("specify exactly one of --dry-run or --execute".into());
-                }
+                crate::set_cleanup_mode(&mut mode, arg == "--dry-run")?;
             }
             Some("--max-depth") => {
                 if depth_seen {
@@ -130,8 +128,11 @@ fn parse(args: &[OsString], policy: &crate::worktrees::IgnoredPolicy) -> Result<
             Some("--include-detached" | "--no-include-detached") if cleanup[0] == "wt" => {
                 cleanup.push(arg.clone())
             }
-            Some("--include-registrations") if cleanup[0] == "wt" && !registrations => {
-                registrations = true;
+            Some("--existing-only") if cleanup[0] == "wt" && !existing_only => {
+                existing_only = true;
+            }
+            Some("--include-registrations") if cleanup[0] == "wt" => {
+                return Err("--include-registrations was removed: both scopes are now the default; use --existing-only to restrict cleanup".into());
             }
             Some("--use-ignored-policy") if cleanup[0] == "wt" && !use_policy => {
                 use_policy = true;
@@ -155,28 +156,29 @@ fn parse(args: &[OsString], policy: &crate::worktrees::IgnoredPolicy) -> Result<
             _ => roots.push(PathBuf::from(arg)),
         }
     }
-    // Existing batch invocations must not silently gain registration cleanup.
-    let dry_run = mode.ok_or("specify --dry-run to preview or --execute to delete")?;
+    let dry_run = crate::resolve_cleanup_mode(mode, crate::Invocation::Automatic)?;
     if cleanup[0] == "wt" {
-        if !registrations {
+        if existing_only {
             cleanup.push("--existing-only".into());
         }
         if use_policy {
             policy.append_cli_args(&mut cleanup);
         }
-        cleanup.push(if dry_run {
-            "--dry-run".into()
-        } else {
-            "--execute".into()
-        });
-    } else if dry_run {
-        cleanup.push("--dry-run".into());
     }
+    cleanup.push(if dry_run {
+        "--dry-run".into()
+    } else {
+        "--execute".into()
+    });
     if json {
         cleanup.extend(["--format".into(), "json".into()]);
     }
     // Validate every cleanup argument before any repository can be changed.
-    crate::parse_options(cleanup.clone().into_iter(), Default::default())?;
+    crate::parse_options(
+        cleanup.clone().into_iter(),
+        Default::default(),
+        crate::Invocation::Automatic,
+    )?;
     if roots.is_empty() {
         roots.push(".".into());
     }

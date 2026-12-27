@@ -14,15 +14,25 @@ fn fixture() -> (Repo, PathBuf) {
 #[test]
 fn explicit_ignored_paths_preview_then_delete_without_force() {
     let (repo, tree) = fixture();
-    let output = checked(repo.wt_cli().args(["wt", "-d", "3"]));
+    let output = checked(
+        repo.wt_cli()
+            .args(["wt", "--execute", "--existing-only", "-d", "3"]),
+    );
     assert!(!text(&output.stdout).contains("deleted"));
     assert!(tree.exists());
-    let args = ["wt", "-d", "3", "--allow-ignored", "cache/generated"];
+    let args = [
+        "wt",
+        "--existing-only",
+        "-d",
+        "3",
+        "--allow-ignored",
+        "cache/generated",
+    ];
     let output = checked(repo.wt_cli().args(args).arg("--dry-run"));
     assert!(text(&output.stdout).contains("candidate"));
     assert!(tree.exists());
     repo.git_wrapper("for arg do if [ \"$arg\" = --force ]; then exit 99; fi; done");
-    let output = checked(repo.wt_cli().args(args));
+    let output = checked(repo.wt_cli().args(args).arg("--execute"));
     assert!(text(&output.stdout).contains("deleted"));
     assert!(!tree.exists());
     assert!(repo.exists("topic"));
@@ -78,7 +88,15 @@ fn explicit_ignored_paths_preserve_other_safety_checks() {
         if case == "codex" {
             command.env("CODEX_HOME", repo.root.join("codex-present"));
         }
-        let output = checked(command.args(["wt", "-h", "1", "--allow-ignored", "cache/generated"]));
+        let output = checked(command.args([
+            "wt",
+            "--execute",
+            "--existing-only",
+            "-h",
+            "1",
+            "--allow-ignored",
+            "cache/generated",
+        ]));
         assert!(!text(&output.stdout).contains("deleted"), "{case}");
         assert!(tree.exists(), "{case}");
     }
@@ -97,11 +115,15 @@ fn explicit_ignored_paths_recheck_new_unapproved_files() {
         ),
     )
     .unwrap();
-    let output =
-        checked(
-            repo.wt_cli()
-                .args(["wt", "-d", "3", "--allow-ignored", "cache/generated"]),
-        );
+    let output = checked(repo.wt_cli().args([
+        "wt",
+        "--execute",
+        "--existing-only",
+        "-d",
+        "3",
+        "--allow-ignored",
+        "cache/generated",
+    ]));
     assert!(!text(&output.stdout).contains("deleted"));
     assert!(tree.join("cache/personal").exists());
 }
@@ -121,7 +143,15 @@ fn explicit_ignored_paths_reject_unsafe_arguments() {
         assert!(
             !repo
                 .wt_cli()
-                .args(["wt", "-d", "3", "--allow-ignored", value])
+                .args([
+                    "wt",
+                    "--execute",
+                    "--existing-only",
+                    "-d",
+                    "3",
+                    "--allow-ignored",
+                    value
+                ])
                 .output()
                 .unwrap()
                 .status
@@ -169,12 +199,13 @@ fn policy_is_explicit_and_only_regenerable_paths_need_no_copy() {
     let out = text(&preview.stdout);
     assert!(out.contains("candidate:"), "{out}");
     assert!(out.contains("same_as_main=0"), "{out}");
-    let result = checked(
-        repo.wt_cli()
-            .arg("--config")
-            .arg(&file)
-            .args(["wt", "-d", "3"]),
-    );
+    let result = checked(repo.wt_cli().arg("--config").arg(&file).args([
+        "wt",
+        "--execute",
+        "--existing-only",
+        "-d",
+        "3",
+    ]));
     assert!(text(&result.stdout).contains("deleted"));
     assert!(!tree.exists());
 }
@@ -187,7 +218,7 @@ fn policy_identical_copy_and_cli_allowance_preserve_primary_file() {
     let mut args = repo.wt_cli();
     args.arg("--config")
         .arg(&file)
-        .args(["wt", "-d", "3"])
+        .args(["wt", "--existing-only", "-d", "3"])
         .args([
             "--allow-ignored",
             "cache/generated",
@@ -203,7 +234,7 @@ fn policy_identical_copy_and_cli_allowance_preserve_primary_file() {
         repo.wt_cli()
             .arg("--config")
             .arg(&file)
-            .args(["wt", "-d", "3"])
+            .args(["wt", "--execute", "--existing-only", "-d", "3"])
             .args(["--allow-ignored", "cache/generated"]),
     );
     assert!(text(&result.stdout).contains("deleted"));
@@ -249,7 +280,7 @@ fn policy_retains_mismatched_missing_nonregular_and_unapproved_files() {
         command
             .arg("--config")
             .arg(&file)
-            .args(["wt", "-d", "3"])
+            .args(["wt", "--execute", "--existing-only", "-d", "3"])
             .arg("--explain");
         if case != "no_default" {
             command.args(["--allow-ignored", ".env"]);
@@ -285,7 +316,7 @@ fn policy_rechecks_either_copy_after_remote_lookup_even_with_old_mtime() {
             repo.wt_cli()
                 .arg("--config")
                 .arg(&file)
-                .args(["wt", "-d", "3"])
+                .args(["wt", "--execute", "--existing-only", "-d", "3"])
                 .arg("--explain"),
         );
         assert!(tree.exists());
@@ -326,7 +357,7 @@ fn same_as_main_refuses_symlink_paths_and_unreadable_copy() {
             repo.wt_cli()
                 .arg("--config")
                 .arg(&file)
-                .args(["wt", "-d", "3"])
+                .args(["wt", "--execute", "--existing-only", "-d", "3"])
                 .arg("--explain"),
         );
         let out = text(&output.stdout);
@@ -350,7 +381,7 @@ fn malformed_or_missing_policy_fails_before_deletion() {
             .wt_cli()
             .arg("--config")
             .arg(&file)
-            .args(["wt", "-d", "3"])
+            .args(["wt", "--execute", "--existing-only", "-d", "3"])
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(2), "{content}");
@@ -360,7 +391,7 @@ fn malformed_or_missing_policy_fails_before_deletion() {
         .wt_cli()
         .arg("--config")
         .arg(repo.root.join("missing.toml"))
-        .args(["wt", "-d", "3"])
+        .args(["wt", "--execute", "--existing-only", "-d", "3"])
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
@@ -390,7 +421,7 @@ printf '2 ps\n'
             .env("CODEX_HOME", &home)
             .arg("--config")
             .arg(&file)
-            .args(["wt", "-d", "3"])
+            .args(["wt", "--execute", "--existing-only", "-d", "3"])
             .arg("--explain"),
     );
     let out = text(&output.stdout);
@@ -452,7 +483,10 @@ fn user_policy_applies_automatically_and_can_be_overridden_or_disabled() {
         assert!(text(&preview.stdout).contains("local changes"));
         assert!(!text(&preview.stdout).contains("candidate:"));
     }
-    let result = checked(repo.wt_cli().args(["wt", "-d", "3"]));
+    let result = checked(
+        repo.wt_cli()
+            .args(["wt", "--execute", "--existing-only", "-d", "3"]),
+    );
     assert!(text(&result.stdout).contains("deleted"));
     assert!(!tree.exists());
     assert_eq!(
@@ -511,7 +545,11 @@ fn malformed_default_config_fails_closed_and_help_remains_available() {
     let dir = repo.root.join(".config/giclean");
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("config.toml"), "[ignored]\nunknown=[\"cache\"]\n").unwrap();
-    let output = repo.wt_cli().args(["wt", "-d", "3"]).output().unwrap();
+    let output = repo
+        .wt_cli()
+        .args(["wt", "--execute", "--existing-only", "-d", "3"])
+        .output()
+        .unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert!(tree.exists());
     checked(repo.wt_cli().args(["wt", "--help"]));

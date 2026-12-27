@@ -256,7 +256,12 @@ fn squash_deletion_matches_complete_changes_with_other_default_branch_changes() 
         let subdir = repo.work.join("subdir");
         fs::create_dir(&subdir).unwrap();
 
-        let output = repo.cli().arg("br").current_dir(subdir).output().unwrap();
+        let output = repo
+            .cli()
+            .args(["br", "--execute"])
+            .current_dir(subdir)
+            .output()
+            .unwrap();
         assert_success(&output);
         assert_eq!(text(&output.stdout), "squash: deleted", "{format}");
         assert!(!repo.exists("squash"));
@@ -313,7 +318,7 @@ fn squash_deletes_after_later_edits_or_reverts_on_default_branch() {
                 "{format}: {case}"
             );
             assert_eq!(repo.git(&["show-ref"]), before);
-            let output = repo.run(&["br"]);
+            let output = repo.run(&["br", "--execute"]);
             assert_success(&output);
             assert_eq!(text(&output.stdout), "squash: deleted", "{format}: {case}");
             assert!(!repo.exists("squash"));
@@ -361,7 +366,7 @@ fn squash_preserves_partial_and_extra_tip_changes() {
         assert_success(&output);
         assert_eq!(text(&output.stdout), "", "{case}");
         assert_eq!(repo.git(&["show-ref"]), before);
-        let output = repo.run(&["br"]);
+        let output = repo.run(&["br", "--execute"]);
         assert_success(&output);
         assert_eq!(text(&output.stdout), "", "{case}");
         assert!(repo.exists("squash"));
@@ -386,7 +391,7 @@ fn historical_squash_requires_all_paths_to_match_at_the_same_commit() {
     repo.git(&["add", "."]);
     repo.git(&["commit", "-m", "second path only"]);
     repo.git(&["push", "origin", "main"]);
-    for args in [&["br", "--dry-run"][..], &["br"][..]] {
+    for args in [&["br", "--dry-run"][..], &["br", "--execute"][..]] {
         let output = repo.run(args);
         assert_success(&output);
         assert!(output.stdout.is_empty());
@@ -418,7 +423,7 @@ fn historical_squash_ignores_side_branch_snapshots_discarded_by_a_merge() {
     repo.git(&["switch", "main"]);
     repo.git(&["reset", "--hard", &target]);
     repo.git(&["push", "origin", "main"]);
-    for args in [&["br", "--dry-run"][..], &["br"][..]] {
+    for args in [&["br", "--dry-run"][..], &["br", "--execute"][..]] {
         let output = repo.run(args);
         assert_success(&output);
         assert!(output.stdout.is_empty());
@@ -432,7 +437,7 @@ fn unrelated_histories_are_preserved() {
     repo.git(&["switch", "--orphan", "unrelated"]);
     repo.git(&["commit", "--allow-empty", "-m", "unrelated root"]);
     repo.git(&["switch", "main"]);
-    let output = repo.run(&["br"]);
+    let output = repo.run(&["br", "--execute"]);
     assert_success(&output);
     assert_eq!(text(&output.stdout), "");
     assert!(repo.exists("unrelated"));
@@ -468,7 +473,7 @@ fn multiple_merge_bases_are_preserved_in_a_batch_with_an_eligible_branch() {
     repo.git(&["merge", "--squash", "squash"]);
     repo.git(&["commit", "-m", "squash merge"]);
     repo.git(&["push", "origin", "main"]);
-    let output = repo.run(&["br"]);
+    let output = repo.run(&["br", "--execute"]);
     assert_success(&output);
     assert_eq!(text(&output.stdout), "squash: deleted");
     assert!(repo.exists("ambiguous"));
@@ -485,7 +490,7 @@ fn deletion_cleans_branch_configuration_and_preserves_other_refs() {
     repo.git(&["commit", "--allow-empty", "-m", "unmerged"]);
     repo.git(&["switch", "main"]);
 
-    let output = repo.run(&["br"]);
+    let output = repo.run(&["br", "--execute"]);
     assert_success(&output);
     assert_eq!(
         text(&output.stdout),
@@ -513,7 +518,7 @@ fn protected_or_used_branches_need_no_remote() {
     repo.git(&["branch", "master"]);
     repo.git(&["branch", "production"]);
     repo.git(&["remote", "remove", "origin"]);
-    let output = repo.run(&["br"]);
+    let output = repo.run(&["br", "--execute"]);
     assert_success(&output);
     assert_eq!(text(&output.stdout), "");
     assert!(!text(&output.stderr).contains("origin"));
@@ -531,7 +536,12 @@ fn unborn_repository_needs_no_remote() {
             .args(["init", "--initial-branch=main"])
             .arg(&unborn),
     );
-    let output = repo.cli().arg("br").current_dir(&unborn).output().unwrap();
+    let output = repo
+        .cli()
+        .args(["br", "--execute"])
+        .current_dir(&unborn)
+        .output()
+        .unwrap();
     assert_success(&output);
     assert_eq!(text(&output.stdout), "");
 }
@@ -542,7 +552,7 @@ fn missing_configured_origin_is_an_error_even_if_an_origin_directory_exists() {
     repo.git(&["branch", "merged"]);
     repo.git(&["remote", "remove", "origin"]);
     fs::create_dir(repo.work.join("origin")).unwrap();
-    let output = repo.run(&["br"]);
+    let output = repo.run(&["br", "--execute"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(repo.exists("merged"));
     assert!(output.stdout.is_empty());
@@ -557,7 +567,7 @@ fn unreachable_remote_never_deletes_branches() {
             .args(["remote", "set-url", "origin"])
             .arg(repo.root.join("missing.git")),
     );
-    let output = repo.run(&["br"]);
+    let output = repo.run(&["br", "--execute"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(repo.exists("merged"));
     assert!(output.stdout.is_empty());
@@ -587,7 +597,7 @@ fn missing_remote_commit_stops_without_lazy_fetching_from_a_promisor_remote() {
     );
     repo.git(&["config", "remote.origin.promisor", "true"]);
     repo.git(&["config", "remote.origin.partialclonefilter", "blob:none"]);
-    let output = repo.run(&["br"]);
+    let output = repo.run(&["br", "--execute"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(text(&output.stderr).contains("git fetch origin"));
     assert!(repo.exists("merged"));
@@ -602,7 +612,7 @@ fn uses_remote_head_instead_of_a_stale_remote_tracking_branch() {
     let local_tip = repo.git(&["rev-parse", "HEAD"]);
     repo.git(&["update-ref", "refs/remotes/origin/main", &local_tip]);
     repo.git(&["switch", "main"]);
-    let output = repo.run(&["br"]);
+    let output = repo.run(&["br", "--execute"]);
     assert_success(&output);
     assert_eq!(text(&output.stdout), "");
     assert!(repo.exists("only-local"));
@@ -620,7 +630,7 @@ fn protects_a_custom_default_branch_even_with_detached_head() {
         "refs/heads/trunk",
     ]));
     repo.git(&["switch", "--detach"]);
-    let output = repo.run(&["br"]);
+    let output = repo.run(&["br", "--execute"]);
     assert_success(&output);
     assert_eq!(text(&output.stdout), "merged: deleted");
     assert!(repo.exists("trunk"));
@@ -639,7 +649,7 @@ fn detached_remote_head_is_rejected() {
         "HEAD",
         &oid,
     ]));
-    let output = repo.run(&["br"]);
+    let output = repo.run(&["br", "--execute"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(repo.exists("merged"));
     assert!(text(&output.stderr).contains("remote HEAD"));
@@ -654,7 +664,7 @@ fn empty_remote_is_rejected() {
         "-d",
         "refs/heads/main",
     ]));
-    let output = repo.run(&["br"]);
+    let output = repo.run(&["br", "--execute"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(repo.exists("merged"));
 }
@@ -667,7 +677,7 @@ fn can_run_from_a_linked_worktree_and_protects_both_checkouts() {
     repo.add_worktree("used", "linked");
     let output = repo
         .cli()
-        .arg("br")
+        .args(["br", "--execute"])
         .current_dir(repo.root.join("linked"))
         .output()
         .unwrap();
@@ -682,7 +692,7 @@ fn can_run_from_a_linked_worktree_and_protects_both_checkouts() {
 fn symbolic_local_branches_are_preserved() {
     let repo = Repo::new();
     repo.git(&["symbolic-ref", "refs/heads/alias", "refs/heads/main"]);
-    let output = repo.run(&["br"]);
+    let output = repo.run(&["br", "--execute"]);
     assert_success(&output);
     assert_eq!(text(&output.stdout), "");
     assert!(repo.exists("alias"));
@@ -698,7 +708,7 @@ fn replacement_objects_do_not_make_unmerged_commits_eligible() {
     let tip = repo.git(&["rev-parse", "HEAD"]);
     repo.git(&["switch", "main"]);
     repo.git(&["replace", &tip, &base]);
-    let output = repo.run(&["br"]);
+    let output = repo.run(&["br", "--execute"]);
     assert_success(&output);
     assert_eq!(text(&output.stdout), "");
     assert!(repo.exists("unmerged"));
@@ -708,7 +718,7 @@ fn replacement_objects_do_not_make_unmerged_commits_eligible() {
 fn supports_sha256_repositories() {
     let repo = Repo::with_format("sha256");
     repo.git(&["branch", "merged"]);
-    let output = repo.run(&["br"]);
+    let output = repo.run(&["br", "--execute"]);
     assert_success(&output);
     assert_eq!(text(&output.stdout), "merged: deleted");
     assert!(!repo.exists("merged"));
@@ -720,7 +730,7 @@ fn rejects_bare_repositories_and_non_repositories() {
     for directory in [&repo.root, &repo.origin] {
         let output = repo
             .cli()
-            .arg("br")
+            .args(["br", "--execute"])
             .current_dir(directory)
             .output()
             .unwrap();
@@ -748,10 +758,15 @@ fn root_shows_cleanup_help_without_deleting_branches() {
 #[test]
 fn invalid_arguments_return_two_before_running_git() {
     let repo = Repo::new();
+    repo.git(&["branch", "merged"]);
     for args in [
+        vec!["br"],
+        vec!["br", "--explain"],
+        vec!["br", "--execute", "--dry-run"],
+        vec!["br", "--execute", "--execute"],
         vec!["--force"],
-        vec!["br", "--unknown"],
-        vec!["br", "br"],
+        vec!["br", "--execute", "--unknown"],
+        vec!["br", "--execute", "br"],
         vec!["br", "--dry-run", "extra"],
         vec!["--dry-run"],
         vec!["--dry-run", "br"],
@@ -763,6 +778,7 @@ fn invalid_arguments_return_two_before_running_git() {
         assert!(text(&output.stderr).contains("Usage:"));
         assert!(output.stdout.is_empty());
     }
+    assert!(repo.exists("merged"));
 }
 
 #[test]
@@ -792,9 +808,9 @@ fn help_and_version_do_not_require_git_or_a_repository() {
     let output = repo.run(&["br", "--help"]);
     assert_success(&output);
     let help = text(&output.stdout);
-    assert!(help.contains("Usage: giclean br [--dry-run]"));
+    assert!(help.contains("Usage: giclean br (--dry-run | --execute"));
     assert!(help.contains("origin's latest default branch"));
-    assert!(help.contains("Deletes without confirmation"));
+    assert!(help.contains("Specify --dry-run or --execute"));
 }
 
 #[cfg(unix)]
@@ -858,7 +874,7 @@ mod unix {
         assert_success(&output);
         assert_eq!(text(&output.stdout), "candidate: topic");
         assert_eq!(repo.git(&["show-ref"]), before);
-        let output = repo.run(&["br"]);
+        let output = repo.run(&["br", "--execute"]);
         assert_success(&output);
         assert_eq!(text(&output.stdout), "topic: deleted");
         assert!(!repo.exists("topic"));
@@ -943,10 +959,8 @@ mod unix {
             shell_quote(&history_output),
             shell_quote(&history_output),
         );
-        let mut command = shim(&repo, &hook);
-        command
-            .arg("--dry-run")
-            .current_dir(repo.work.join("nested"));
+        let mut command = shim_preview(&repo, &hook);
+        command.current_dir(repo.work.join("nested"));
         for key in [
             "GIT_LITERAL_PATHSPECS",
             "GIT_GLOB_PATHSPECS",
@@ -1000,7 +1014,7 @@ mod unix {
         assert_eq!(text(&output.stdout), "candidate: squash");
         let calls = fs::read_to_string(&calls_path).unwrap();
         assert_eq!(calls.lines().filter(|call| *call == "rev-list").count(), 2);
-        let output = repo.run(&["br"]);
+        let output = repo.run(&["br", "--execute"]);
         assert_success(&output);
         assert_eq!(text(&output.stdout), "squash: deleted");
         assert!(repo.exists("wide"));
@@ -1073,7 +1087,7 @@ mod unix {
                 .any(|oid| oid == gitlink || oid == later_gitlink || oid == absent)
         );
         let before = repo.git(&["show-ref"]);
-        let output = shim(&repo, "").arg("--dry-run").output().unwrap();
+        let output = shim_preview(&repo, "").output().unwrap();
         assert_success(&output);
         assert_eq!(
             text(&output.stdout),
@@ -1082,7 +1096,7 @@ mod unix {
         assert_eq!(repo.git(&["show-ref"]), before);
         let calls = fs::read_to_string(repo.root.join("calls")).unwrap();
         assert_eq!(calls.lines().filter(|call| *call == "rev-list").count(), 2);
-        let output = repo.run(&["br"]);
+        let output = repo.run(&["br", "--execute"]);
         assert_success(&output);
         assert_eq!(
             text(&output.stdout),
@@ -1144,7 +1158,7 @@ mod unix {
             repo.git(&["push", "origin", "main"]);
             // A user setting must not hide submodule differences.
             repo.git(&["config", "diff.ignoreSubmodules", "all"]);
-            let output = repo.run(&["br"]);
+            let output = repo.run(&["br", "--execute"]);
             assert_success(&output);
             assert_eq!(
                 text(&output.stdout),
@@ -1224,9 +1238,8 @@ mod unix {
             "if [ \"$1\" = ls-remote ]; then\nsleep 0.4\n\"$real_git\" -c credential.helper= credential fill < {} > /dev/null\nfi",
             shell_quote(&request),
         );
-        let mut command = shim(&repo, &hook);
+        let mut command = shim_preview(&repo, &hook);
         command
-            .arg("--dry-run")
             .env("GIT_TERMINAL_PROMPT", "1")
             .env_remove("GIT_ASKPASS")
             .env_remove("SSH_ASKPASS");
@@ -1313,8 +1326,8 @@ mod unix {
         repo.git(&["branch", "merged"]);
         let temporary = repo.root.join("terminal ' $(not-a-command)");
         fs::create_dir(&temporary).unwrap();
-        let mut command = shim(&repo, "if [ \"$1\" = ls-remote ]; then sleep 0.4; fi");
-        command.arg("--dry-run").env("TMPDIR", &temporary);
+        let mut command = shim_preview(&repo, "if [ \"$1\" = ls-remote ]; then sleep 0.4; fi");
+        command.env("TMPDIR", &temporary);
         let output = in_terminal(&command);
         assert_success(&output);
         let display = text(&output.stdout);
@@ -1408,8 +1421,7 @@ mod unix {
             let before = repo.git(&["show-ref"]);
             let hook =
                 format!("if [ \"$1\" = ls-remote ]; then printf '{diagnostic}' >&2; sleep 0.3; fi");
-            let mut command = shim(&repo, &hook);
-            command.arg("--dry-run");
+            let command = shim_preview(&repo, &hook);
             let output = in_terminal(&command);
             assert_success(&output);
             // Nested terminal output can pass through ONLCR twice. Repeated
@@ -1466,6 +1478,14 @@ mod unix {
     // Intercept only the child Git process. Every underlying Git operation is real,
     // and each test has its own PATH, hooks, log, and temporary repositories.
     fn shim(repo: &Repo, hook: &str) -> Command {
+        shim_with_mode(repo, hook, "--execute")
+    }
+
+    fn shim_preview(repo: &Repo, hook: &str) -> Command {
+        shim_with_mode(repo, hook, "--dry-run")
+    }
+
+    fn shim_with_mode(repo: &Repo, hook: &str, mode: &str) -> Command {
         let output = checked(Command::new("sh").args(["-c", "command -v git"]));
         let real_git = PathBuf::from(text(&output.stdout));
         let bin = repo.root.join("bin");
@@ -1486,7 +1506,7 @@ mod unix {
         ));
         let mut command = repo.cli();
         command
-            .arg("br")
+            .args(["br", mode])
             .env("PATH", std::env::join_paths(paths).unwrap());
         command
     }
@@ -1708,8 +1728,7 @@ mod unix {
             repo.git(&["branch", name]);
         }
         let before = repo.git(&["show-ref"]);
-        let output = shim(&repo, "if [ \"$1\" = -c ]; then exit 99; fi")
-            .arg("--dry-run")
+        let output = shim_preview(&repo, "if [ \"$1\" = -c ]; then exit 99; fi")
             .output()
             .unwrap();
         assert_success(&output);
@@ -1795,7 +1814,12 @@ mod unix {
         repo.git(&["config", "core.hooksPath", "policy"]);
         let sub = repo.work.join("sub");
         fs::create_dir(&sub).unwrap();
-        let output = repo.cli().arg("br").current_dir(sub).output().unwrap();
+        let output = repo
+            .cli()
+            .args(["br", "--execute"])
+            .current_dir(sub)
+            .output()
+            .unwrap();
         assert_eq!(output.status.code(), Some(1));
         assert!(text(&output.stdout).contains("veto"));
         for name in ["a", "z"] {
@@ -2049,7 +2073,7 @@ mod unix {
     fn queries_the_remote_once_without_plain_progress() {
         let repo = Repo::new();
         repo.git(&["branch", "merged"]);
-        let output = shim(&repo, "").arg("--dry-run").output().unwrap();
+        let output = shim_preview(&repo, "").output().unwrap();
         assert!(output.stderr.is_empty());
         assert_success(&output);
         assert_eq!(text(&output.stdout), "candidate: merged");
@@ -2099,8 +2123,9 @@ mod unix {
                 repo.git(&["reset", "--hard", "main"]);
                 repo.git(&["push", "origin", "main"]);
                 let before = repo.git(&["show-ref"]);
-                let mut command = shim(&repo, "if [ \"$1\" = diff-tree ]; then exit 91; fi");
-                let output = command.arg("--dry-run").output().unwrap();
+                let mut command =
+                    shim_preview(&repo, "if [ \"$1\" = diff-tree ]; then exit 91; fi");
+                let output = command.output().unwrap();
                 assert_success(&output);
                 let expected = if target_matches == "tip" {
                     "candidate: alias\ncandidate: topic"
@@ -2109,7 +2134,7 @@ mod unix {
                 };
                 assert_eq!(text(&output.stdout), expected);
                 assert_eq!(repo.git(&["show-ref"]), before);
-                let output = repo.run(&["br"]);
+                let output = repo.run(&["br", "--execute"]);
                 assert_success(&output);
                 assert_eq!(repo.exists("topic"), target_matches == "base");
                 assert_eq!(repo.exists("alias"), target_matches == "base");
@@ -2285,7 +2310,7 @@ mod unix {
         repo.git(&["reset", "--hard", "main"]);
         repo.git(&["push", "origin", "main"]);
         let before = repo.git(&["show-ref"]);
-        let output = shim(&repo, "").arg("--dry-run").output().unwrap();
+        let output = shim_preview(&repo, "").output().unwrap();
         assert_success(&output);
         assert_eq!(text(&output.stdout), expected.join("\n"));
         assert_eq!(repo.git(&["show-ref"]), before);
@@ -2438,7 +2463,7 @@ mod unix {
         repo.git(&["branch", "a-locked"]);
         repo.git(&["branch", "z-merged"]);
         fs::write(repo.work.join(".git/refs/heads/a-locked.lock"), "").unwrap();
-        let output = repo.run(&["br"]);
+        let output = repo.run(&["br", "--execute"]);
         assert_eq!(output.status.code(), Some(1));
         let results = text(&output.stdout);
         let rows: Vec<_> = results.lines().collect();
@@ -2570,7 +2595,7 @@ mod unix {
         let mut packed = format!("{oid} refs/heads/non-utf8-").into_bytes();
         packed.extend_from_slice(b"\xff\n");
         fs::write(repo.work.join(".git/packed-refs"), packed).unwrap();
-        let output = repo.run(&["br"]);
+        let output = repo.run(&["br", "--execute"]);
         assert_eq!(output.status.code(), Some(1));
         assert!(text(&output.stderr).contains("UTF-8"));
         assert!(repo.exists("merged"));
@@ -2619,7 +2644,7 @@ fn json_br_dry_run_and_delete_preserve_names_and_protection() {
                 && d.get("eligibility").string() == "protected")
     );
     assert!(repo.exists(branch));
-    let deleted = checked(repo.cli().args(["br", "--format", "json"]));
+    let deleted = checked(repo.cli().args(["br", "--execute", "--format", "json"]));
     let document = json_support::parse(&deleted.stdout);
     assert!(
         document
@@ -2637,11 +2662,11 @@ fn json_br_dry_run_and_delete_preserve_names_and_protection() {
 fn json_br_empty_and_runtime_error_are_complete_documents() {
     let repo = Repo::new();
     repo.git(&["remote", "remove", "origin"]);
-    let output = checked(repo.cli().args(["br", "--format", "json"]));
+    let output = checked(repo.cli().args(["br", "--execute", "--format", "json"]));
     let document = json_support::parse(&output.stdout);
     assert_eq!(document.get("success"), &json_support::Json::Bool(true));
     repo.git(&["branch", "topic"]);
-    let output = repo.run(&["br", "--format", "json"]);
+    let output = repo.run(&["br", "--execute", "--format", "json"]);
     assert_eq!(output.status.code(), Some(1));
     let document = json_support::parse(&output.stdout);
     assert_eq!(document.get("success"), &json_support::Json::Bool(false));
@@ -2653,13 +2678,21 @@ fn json_br_empty_and_runtime_error_are_complete_documents() {
 fn json_invalid_arguments_never_print_help_or_partial_json_to_stdout() {
     let repo = Repo::new();
     for args in [
-        vec!["br", "--format"],
-        vec!["br", "--format", "xml"],
-        vec!["br", "--format", "json", "--format", "json"],
+        vec!["br", "--execute", "--format"],
+        vec!["br", "--execute", "--format", "xml"],
+        vec!["br", "--execute", "--format", "json", "--format", "json"],
         vec!["br", "--format", "json", "--help"],
         vec!["wt", "--format", "json", "--help"],
-        vec!["wt", "--format", "json"],
-        vec!["wt", "--days", "--format", "json", "3"],
+        vec!["wt", "--execute", "--existing-only", "--format", "json"],
+        vec![
+            "wt",
+            "--execute",
+            "--existing-only",
+            "--days",
+            "--format",
+            "json",
+            "3",
+        ],
         vec!["--format", "json"],
     ] {
         let output = repo.cli().env("PATH", "").args(args).output().unwrap();
@@ -2677,7 +2710,7 @@ fn json_br_partial_deletion_failure_keeps_successful_results() {
     repo.git(&["branch", "a-locked"]);
     repo.git(&["branch", "z-merged"]);
     fs::write(repo.work.join(".git/refs/heads/a-locked.lock"), "").unwrap();
-    let output = repo.run(&["br", "--format", "json"]);
+    let output = repo.run(&["br", "--execute", "--format", "json"]);
     assert_eq!(output.status.code(), Some(1));
     let document = json_support::parse(&output.stdout);
     assert_eq!(document.get("success"), &json_support::Json::Bool(false));
@@ -2829,7 +2862,7 @@ fn virtual_merge_proves_full_historical_tree_without_mutating_dry_run() {
         );
         assert!(!repo.work.join(".git/FETCH_HEAD").exists());
         assert_eq!(
-            text(&checked(repo.cli().arg("br")).stdout),
+            text(&checked(repo.cli().args(["br", "--execute"])).stdout),
             "feature: deleted"
         );
         assert!(!repo.exists("feature"));
@@ -2867,7 +2900,7 @@ fn virtual_merge_retains_conflicting_or_discarded_changes() {
         }
         repo.git(&["commit", "-m", "partial integration"]);
         repo.git(&["push", "origin", "main"]);
-        let output = checked(repo.cli().arg("br"));
+        let output = checked(repo.cli().args(["br", "--execute"]));
         assert!(output.stdout.is_empty(), "{}", text(&output.stdout));
         assert!(repo.exists("feature"));
     }
@@ -2887,7 +2920,7 @@ fn individual_branch_review_does_not_relax_ordinary_cleanup_or_delete_unselected
         let tip = repo.git(&["rev-parse", "HEAD"]);
         repo.git(&["branch", "other"]);
         repo.git(&["switch", "main"]);
-        assert_success(&repo.run(&["br"]));
+        assert_success(&repo.run(&["br", "--execute"]));
         assert!(repo.exists("topic") && repo.exists("other"));
         let preview = repo.run(&["br", "--review-retained", "topic", "--dry-run"]);
         assert_success(&preview);

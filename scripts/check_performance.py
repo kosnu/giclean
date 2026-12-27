@@ -26,6 +26,7 @@ class Repository:
                     if not key.startswith("GIT_")}
         self.env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
                         GIT_TERMINAL_PROMPT="0", LC_ALL="C",
+                        XDG_CONFIG_HOME=str(root / "empty-config"),
                         GIT_AUTHOR_NAME="Performance check",
                         GIT_AUTHOR_EMAIL="performance@example.invalid",
                         GIT_COMMITTER_NAME="Performance check",
@@ -91,15 +92,25 @@ class Repository:
         self.git("reset", "--hard", "main")
         self.git("push", "--quiet", "origin", "main")
 
-    def measure(self, binary, case):
+    def cleanup_args(self, binary):
+        # The baseline may predate explicit execution modes. Resolve syntax
+        # outside timing; the candidate must still delete exactly the same refs.
+        help_result = subprocess.run([str(binary), "br", "--help"], cwd=self.path,
+                                     env=self.env, capture_output=True, timeout=15, check=True)
+        explicit = any(line.strip().startswith(b"--execute ")
+                       for line in help_result.stdout.splitlines())
+        return ["br", "--execute"] if explicit else ["br"]
+
+    def measure(self, binary, case, args=None):
         name, target, branches, deleted = case
         expected = {"refs/heads/main": target} | {
             f"refs/heads/{branch}": oid for branch, oid in branches.items()}
         commands = [f"delete {ref}" for ref in self.heads() if ref not in expected]
         commands += [f"update {ref} {oid}" for ref, oid in expected.items()]
         self.git("update-ref", "--stdin", data="\n".join(commands) + "\n")
+        args = args if args is not None else self.cleanup_args(binary)
         start = time.perf_counter()
-        result = subprocess.run([str(binary), "br"], cwd=self.path, env=self.env,
+        result = subprocess.run([str(binary), *args], cwd=self.path, env=self.env,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
         seconds = time.perf_counter() - start
         if result.returncode or result.stderr:
@@ -119,15 +130,16 @@ def compare(baseline, candidate, samples):
     results = []
     with tempfile.TemporaryDirectory(prefix="giclean-performance-") as directory:
         repo = Repository(Path(directory))
+        commands = {binary: repo.cleanup_args(binary) for binary in (baseline, candidate)}
         for case in repo.cases():
             repo.configure(case[1])
             for binary in (baseline, candidate):
-                repo.measure(binary, case)  # Warm up both versions once.
+                repo.measure(binary, case, commands[binary])  # Warm up both versions once.
             timings = {"baseline": [], "candidate": []}
             for sample in range(samples):
                 order = [("baseline", baseline), ("candidate", candidate)]
                 for label, binary in order if sample % 2 == 0 else reversed(order):
-                    timings[label].append(repo.measure(binary, case))
+                    timings[label].append(repo.measure(binary, case, commands[binary]))
             before = statistics.median(timings["baseline"])
             after = statistics.median(timings["candidate"])
             results.append(dict(case=case[0], baseline_seconds=before, candidate_seconds=after,
