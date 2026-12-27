@@ -930,6 +930,16 @@ fn selective_all_retained_is_successful_noop_and_requires_explicit_age_and_mode(
 
 #[cfg(unix)]
 fn selective_with_change(r: &Repo, list_call: usize, change: &str) -> Output {
+    selective_with_change_and_flags(r, list_call, change, &[])
+}
+
+#[cfg(unix)]
+fn selective_with_change_and_flags(
+    r: &Repo,
+    list_call: usize,
+    change: &str,
+    flags: &[&str],
+) -> Output {
     use std::os::unix::fs::PermissionsExt;
     let tools = r.0.join("test-tools");
     fs::create_dir(&tools).unwrap();
@@ -962,7 +972,7 @@ exec '{real_git}' "$@"
     paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
     let path = PathBuf::from(std::env::join_paths(paths).unwrap());
     r.run_with_env(
-        &["-d", "5", "--execute", "--skip-retained"],
+        &[&["-d", "5", "--execute", "--skip-retained"][..], flags].concat(),
         &[("PATH", &path)],
     )
 }
@@ -1131,4 +1141,267 @@ fn selective_recovery_directory_collision_is_not_overwritten() {
         .unwrap();
     assert_eq!(fs::read_to_string(collision).unwrap(), "keep");
     assert!(!r.exists("safe"));
+}
+
+const ALLOW_SQUASH: &str = "--allow-squash-history-loss";
+
+impl Repo {
+    fn git_result(&self, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .current_dir(&self.0)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    fn squash_stale(&self, name: &str, partial: bool) -> (String, String) {
+        self.git(&["worktree", "add", "--detach", name]);
+        fs::write(self.0.join(name).join("one"), "one\n").unwrap();
+        self.git(&["-C", name, "add", "one"]);
+        self.git(&["-C", name, "commit", "-m", "one"]);
+        let ancestor = self.git_result(&["-C", name, "rev-parse", "HEAD"]);
+        fs::write(self.0.join(name).join("two"), "two\n").unwrap();
+        self.git(&["-C", name, "add", "two"]);
+        self.git(&["-C", name, "commit", "-m", "two"]);
+        let tip = self.git_result(&["-C", name, "rev-parse", "HEAD"]);
+        if partial {
+            fs::copy(self.0.join(name).join("one"), self.0.join("one")).unwrap();
+            self.git(&["add", "one"]);
+        } else {
+            self.git(&["merge", "--squash", &tip]);
+        }
+        self.git(&["commit", "-m", "integrate"]);
+        // Remote HEAD is the live authority, not a stale tracking reference.
+        self.git(&["init", "--bare", "-b", "main", "origin.git"]);
+        self.git(&["remote", "add", "origin", "origin.git"]);
+        self.git(&["push", "origin", "main"]);
+        fs::remove_dir_all(self.0.join(name)).unwrap();
+        age(&self.0.join(".git/worktrees").join(name));
+        (tip, ancestor)
+    }
+}
+
+#[test]
+fn explicit_squash_prune_discloses_and_removes_only_registration() {
+    for selective in [false, true] {
+        let r = Repo::new();
+        let (tip, ancestor) = r.squash_stale("squash", false);
+        // Later edits must not erase historical proof.
+        fs::write(r.0.join("one"), "later\n").unwrap();
+        r.git(&["commit", "-am", "later change"]);
+        r.git(&["push", "origin", "main"]);
+        r.git(&["branch", "keep"]);
+        assert!(!r.run(&["-d", "5", "--execute"]).status.success());
+        assert!(r.exists("squash"));
+        let kept = r.run(&["-d", "5", "--dry-run", "--skip-retained"]);
+        assert!(kept.status.success());
+        assert!(!String::from_utf8_lossy(&kept.stdout).contains("Would prune"));
+        // An existing ordinary directory with no registration marker is not
+        // removed by this operation; its unrelated data must survive.
+        fs::create_dir(r.0.join("squash")).unwrap();
+        fs::write(r.0.join("squash/keep"), "valuable").unwrap();
+        let refs = r.git_result(&["show-ref"]);
+        let mut preview = vec!["-d", "5", "--dry-run", ALLOW_SQUASH];
+        if selective {
+            preview.push("--skip-retained");
+        }
+        let out = r.run(&preview);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains("Would prune registration squash") && text.contains("origin/main"));
+        assert!(
+            text.contains("history may become unreachable (2 commits)"),
+            "{text}"
+        );
+        assert!(text.contains(&tip) && text.contains(&ancestor), "{text}");
+        assert!(r.exists("squash"));
+        assert_eq!(r.git_result(&["show-ref"]), refs);
+        if selective {
+            r.stale("unrelated", true);
+        }
+        let mut execute = vec!["-d", "5", "--execute", ALLOW_SQUASH];
+        if selective {
+            execute.push("--skip-retained");
+        }
+        let out = r.run(&execute);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!r.exists("squash"));
+        if selective {
+            assert!(r.exists("unrelated"));
+        }
+        assert_eq!(
+            fs::read_to_string(r.0.join("squash/keep")).unwrap(),
+            "valuable"
+        );
+        assert_eq!(r.git_result(&["show-ref"]), refs);
+        // Objects are not explicitly removed.
+        assert_eq!(r.git_result(&["cat-file", "-t", &tip]), "commit");
+        assert_eq!(r.git_result(&["cat-file", "-t", &ancestor]), "commit");
+    }
+}
+
+#[test]
+fn explicit_squash_prune_retains_partial_or_unique_auxiliary_history() {
+    for case in ["partial", "orig", "fetch", "reflog"] {
+        let r = Repo::new();
+        let (tip, _) = r.squash_stale("squash", case == "partial");
+        let admin = r.0.join(".git/worktrees/squash");
+        if case != "partial" {
+            let tree = r.git_result(&["rev-parse", "HEAD^{tree}"]);
+            let other = r.git_result(&["commit-tree", &tree, "-p", "HEAD", "-m", "other history"]);
+            match case {
+                "orig" => fs::write(admin.join("ORIG_HEAD"), format!("{other}\n")).unwrap(),
+                "fetch" => fs::write(
+                    admin.join("FETCH_HEAD"),
+                    format!("{other}\tnot-for-merge\tother\n"),
+                )
+                .unwrap(),
+                _ => {
+                    use std::io::Write;
+                    let mut log = fs::OpenOptions::new()
+                        .append(true)
+                        .open(admin.join("logs/HEAD"))
+                        .unwrap();
+                    writeln!(
+                        log,
+                        "{tip} {other} Test <test@example.invalid> 946684800 +0000\tother"
+                    )
+                    .unwrap();
+                }
+            }
+        }
+        age(&admin);
+        r.stale("safe", false);
+        let out = r.run(&["-d", "5", "--execute", ALLOW_SQUASH]);
+        assert!(!out.status.success(), "{case}");
+        assert!(r.exists("safe") && r.exists("squash"));
+        let out = r.run(&["-d", "5", "--execute", ALLOW_SQUASH, "--skip-retained"]);
+        assert!(
+            out.status.success(),
+            "{case}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!r.exists("safe") && r.exists("squash"));
+        let reason = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            reason.contains(if case == "partial" {
+                "no exact squash inclusion"
+            } else {
+                "outside detached HEAD ancestry"
+            }),
+            "{case}: {reason}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn squash_history_loss_recheck_refuses_changed_registration() {
+    let r = Repo::new();
+    r.squash_stale("squash", false);
+    let out = selective_with_change_and_flags(
+        &r,
+        2,
+        &format!(
+            "printf altered > '{}/.git/worktrees/squash/COMMIT_EDITMSG'",
+            r.0.display()
+        ),
+        &[ALLOW_SQUASH],
+    );
+    assert!(!out.status.success());
+    assert!(r.exists("squash"));
+}
+
+#[test]
+fn explicit_squash_prune_uses_latest_remote_and_preserves_safe_cleanup_on_lookup_failure() {
+    let r = Repo::new();
+    let (_, ancestor) = r.squash_stale("squash", false);
+    let base = r.git_result(&["rev-parse", &format!("{ancestor}^")]);
+    // Remote rewound; the local tracking ref still points at the integration.
+    r.git(&[
+        "--git-dir=origin.git",
+        "update-ref",
+        "refs/heads/main",
+        &base,
+    ]);
+    let before = r.git_result(&["show-ref"]);
+    let out = r.run(&["-d", "5", "--execute", ALLOW_SQUASH]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no exact squash inclusion"));
+    assert!(r.exists("squash"));
+    assert_eq!(r.git_result(&["show-ref"]), before);
+    assert!(!r.0.join(".git/FETCH_HEAD").exists());
+    r.git(&["remote", "set-url", "origin", "not-a-repository"]);
+    r.stale("safe", false);
+    let out = r.run(&["-d", "5", "--execute", ALLOW_SQUASH, "--skip-retained"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(r.exists("squash") && !r.exists("safe"));
+}
+
+#[test]
+fn explicit_squash_prune_still_checks_operation_state_and_index() {
+    for case in ["operation", "stage"] {
+        let r = Repo::new();
+        let (tip, _) = r.squash_stale("squash", false);
+        let admin = r.0.join(".git/worktrees/squash");
+        if case == "operation" {
+            fs::write(admin.join("MERGE_HEAD"), format!("{tip}\n")).unwrap();
+        } else {
+            let blob = r.git_result(&["rev-parse", &format!("{tip}:one")]);
+            r.git(&[
+                &format!("--git-dir={}", admin.display()),
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("100644,{blob},staged"),
+            ]);
+        }
+        age(&admin);
+        let out = r.run(&["-d", "5", "--execute", ALLOW_SQUASH]);
+        assert!(
+            !out.status.success(),
+            "{case}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(r.exists("squash"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn squash_history_loss_recheck_refuses_changed_remote_default() {
+    let r = Repo::new();
+    let (_, ancestor) = r.squash_stale("squash", false);
+    let base = r.git_result(&["rev-parse", &format!("{ancestor}^")]);
+    let out = selective_with_change_and_flags(
+        &r,
+        1,
+        &format!(
+            "printf '%s\\n' '{base}' > '{}/origin.git/refs/heads/main'",
+            r.0.display()
+        ),
+        &[ALLOW_SQUASH],
+    );
+    assert!(!out.status.success());
+    assert!(r.exists("squash"));
 }

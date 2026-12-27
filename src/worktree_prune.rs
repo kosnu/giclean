@@ -10,13 +10,16 @@ use std::time::{Duration, SystemTime};
 
 const HELP: &str = "giclean wt prune — Remove stale Git worktree registrations only
 
-Usage: giclean wt prune (-d <days> | -h <hours>) (--dry-run | --execute) [--skip-retained]
+Usage: giclean wt prune (-d <days> | -h <hours>) (--dry-run | --execute) [--skip-retained] [--allow-squash-history-loss]
 
   -d, --days <days>    Wait this many days since registration activity
   -h, --hours <hours>  Wait this many hours since registration activity
   --dry-run           Preview candidates without removing registrations
   --execute           Remove registrations without confirmation
   --skip-retained     Skip unsafe/recent registrations; prune safe ones only
+  --allow-squash-history-loss
+                      Permit detached registrations with fully integrated changes;
+                      original commit history may become unreachable
   --help              Show help
 
 Deprecated alias: giclean wt-prune (warns on stderr).
@@ -27,8 +30,9 @@ is required. Age is the latest modification of registration metadata, not PR age
 By default all prunable registrations must pass: one unsafe or recent registration
 blocks the entire operation. --skip-retained selects safe stale registrations
 only; skipped registrations and their reasons are reported. Structural uncertainty
-still stops everything. Unique HEAD/reflog commits, staged changes and unverifiable
-metadata are retained. Stop other Git/worktree operations while executing; Git offers no atomic scoped prune API.
+still stops everything. Unique history is retained unless explicitly allowed and
+verified against the latest origin default branch. Staged changes, unique history
+outside HEAD ancestry, and unverifiable metadata are always retained. Stop other Git/worktree operations while executing; Git offers no atomic scoped prune API.
 ";
 
 pub fn hook(args: &[OsString]) -> Option<ExitCode> {
@@ -68,10 +72,12 @@ fn run(args: &[OsString]) -> Result<(), String> {
     let mut age = None;
     let mut execute = None;
     let mut skip_retained = false;
+    let mut allow_squash = false;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.to_str() {
             Some("--skip-retained") if !skip_retained => skip_retained = true,
+            Some("--allow-squash-history-loss") if !allow_squash => allow_squash = true,
             Some("--dry-run" | "--execute") if execute.is_none() => {
                 execute = Some(arg == "--execute")
             }
@@ -96,7 +102,32 @@ fn run(args: &[OsString]) -> Result<(), String> {
     }
     let age = age.ok_or(HELP)?;
     let execute = execute.ok_or(HELP)?;
-    let initial = inspect(age, skip_retained, execute)?;
+    if allow_squash {
+        // The shared br inclusion check must inspect the same repository and
+        // object store as the explicitly bound registration commands.
+        for var in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_COMMON_DIR",
+            "GIT_INDEX_FILE",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_NAMESPACE",
+            "GIT_SHALLOW_FILE",
+            "GIT_GRAFT_FILE",
+            "GIT_CONFIG",
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_REPLACE_REF_BASE",
+        ] {
+            if std::env::var_os(var).is_some() {
+                return Err(format!(
+                    "unset {var} before allowing squash history loss; retained"
+                ));
+            }
+        }
+    }
+    let initial = inspect(age, skip_retained, execute, allow_squash)?;
     for (name, reason) in &initial.retained {
         eprintln!(
             "Retained registration {name}: {}",
@@ -112,19 +143,49 @@ fn run(args: &[OsString]) -> Result<(), String> {
             "{} registration {name}",
             if execute { "Candidate:" } else { "Would prune" }
         );
+        if let Some(loss) = initial.losses.get(name) {
+            let (branch, oid) = initial
+                .remote
+                .as_ref()
+                .and_then(|remote| remote.as_ref().ok())
+                .ok_or("missing verified origin default branch")?;
+            println!(
+                "  Exact changed-path inclusion: origin/{branch} ({oid}), detached HEAD {}",
+                loss.head
+            );
+            println!(
+                "  WARNING: original history may become unreachable ({} commits):",
+                loss.commits.len()
+            );
+            for commit in &loss.commits {
+                println!("    {commit}");
+            }
+        }
     }
     if !execute {
         return Ok(());
     }
     // Re-read *all* registrations and their contents, refs and Git's own prune
     // preview, not just the selected entries, immediately before execution.
-    let current = inspect(age, skip_retained, true)?;
+    let current = inspect(age, skip_retained, true, allow_squash)?;
     if initial != current {
         return Err("repository changed during verification; nothing pruned".into());
     }
     if skip_retained {
-        selective_prune(&initial, age)?;
+        selective_prune(&initial, age, allow_squash)?;
     } else {
+        if !initial.losses.is_empty() {
+            // The extra remote proof is checked immediately before the
+            // repository-wide operation as well as in the inspection snapshot.
+            let progress = crate::Progress::start("Rechecking origin default branch...");
+            let head = crate::latest_remote_head(&progress)?;
+            progress.finish();
+            if initial.remote.as_ref().and_then(|r| r.as_ref().ok())
+                != Some(&(head.branch, head.oid))
+            {
+                return Err("origin default branch changed; nothing pruned".into());
+            }
+        }
         git(&["worktree", "prune", "--expire=now"])?;
     }
     let remaining = git(&["worktree", "list", "--porcelain", "-z"])?;
@@ -177,7 +238,7 @@ fn directory_identity(_path: &Path) -> Result<(u64, u64), String> {
     Err("selective registration cleanup is unsupported on this platform".into())
 }
 
-fn selective_prune(initial: &Snapshot, age: Duration) -> Result<(), String> {
+fn selective_prune(initial: &Snapshot, age: Duration, allow_squash: bool) -> Result<(), String> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     verify_parents(initial)?;
@@ -233,7 +294,7 @@ fn selective_prune(initial: &Snapshot, age: Duration) -> Result<(), String> {
             isolated_names.insert(name.clone());
             verify_isolated(initial, name, target, &quarantine, quarantine_identity)?;
         }
-        verify_remaining(initial, age)?;
+        verify_remaining(initial, age, allow_squash)?;
         for (name, target) in &initial.targets {
             verify_isolated(initial, name, target, &quarantine, quarantine_identity)?;
         }
@@ -241,7 +302,7 @@ fn selective_prune(initial: &Snapshot, age: Duration) -> Result<(), String> {
         // metadata after validating it, never a recorded working directory.
         // This is not a lock against concurrent writers holding open files.
         for (name, target) in &initial.targets {
-            verify_remaining(initial, age)?;
+            verify_remaining(initial, age, allow_squash)?;
             verify_isolated(initial, name, target, &quarantine, quarantine_identity)?;
             fs::remove_dir_all(quarantine.join(name)).map_err(|e| e.to_string())?;
             removed_names.insert(name.clone());
@@ -260,9 +321,9 @@ fn selective_prune(initial: &Snapshot, age: Duration) -> Result<(), String> {
     })
 }
 
-fn verify_remaining(initial: &Snapshot, age: Duration) -> Result<(), String> {
+fn verify_remaining(initial: &Snapshot, age: Duration, allow_squash: bool) -> Result<(), String> {
     verify_parents(initial)?;
-    let current = inspect(age, true, true)?;
+    let current = inspect(age, true, true, allow_squash)?;
     let expected_files: Vec<_> = initial
         .files
         .iter()
@@ -277,6 +338,7 @@ fn verify_remaining(initial: &Snapshot, age: Duration) -> Result<(), String> {
     if current.list != initial.after_list
         || current.refs != initial.refs
         || current.ref_state != initial.ref_state
+        || current.remote != initial.remote
         || current.files != expected_files
         || current.retained != initial.retained
         || !current.candidates.is_empty()
@@ -334,9 +396,19 @@ fn verify_isolated(
 }
 
 #[derive(PartialEq, Eq)]
+struct HistoryLoss {
+    head: String,
+    commits: BTreeSet<String>,
+}
+
+type OriginProof = Result<(String, String), String>;
+
+#[derive(PartialEq, Eq)]
 struct Snapshot {
     candidates: BTreeSet<String>,
     retained: BTreeMap<String, String>,
+    losses: BTreeMap<String, HistoryLoss>,
+    remote: Option<OriginProof>,
     targets: BTreeMap<String, Target>,
     common: PathBuf,
     parent_identities: Option<((u64, u64), (u64, u64))>,
@@ -348,13 +420,26 @@ struct Snapshot {
     preview: String,
 }
 
-fn inspect(age: Duration, skip_retained: bool, keep_contents: bool) -> Result<Snapshot, String> {
+fn inspect(
+    age: Duration,
+    skip_retained: bool,
+    keep_contents: bool,
+    allow_squash: bool,
+) -> Result<Snapshot, String> {
     let common = git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
     if git(&["rev-parse", "--is-shallow-repository"])?.trim() != "false"
         || Path::new(common.trim()).join("info/grafts").exists()
     {
         return Err("shallow or grafted history cannot verify retention; nothing pruned".into());
     }
+    // Only the explicit opt-in requires a remote. Re-query on each verification
+    // (including after selective isolation) to detect changes in default HEAD.
+    let progress = allow_squash.then(|| crate::Progress::start("Checking registration history..."));
+    // A failed remote lookup invalidates only the relaxed proof; ordinary
+    // reachability and --skip-retained keep their original meaning.
+    let remote = progress
+        .as_ref()
+        .map(|progress| crate::latest_remote_head(progress).map(|head| (head.branch, head.oid)));
     let common_path = if skip_retained {
         fs::canonicalize(common.trim()).map_err(|e| e.to_string())?
     } else {
@@ -366,6 +451,8 @@ fn inspect(age: Duration, skip_retained: bool, keep_contents: bool) -> Result<Sn
     let mut result = Snapshot {
         candidates: BTreeSet::new(),
         retained: BTreeMap::new(),
+        losses: BTreeMap::new(),
+        remote,
         targets: BTreeMap::new(),
         common: common_path,
         parent_identities: None,
@@ -474,17 +561,28 @@ fn inspect(age: Duration, skip_retained: bool, keep_contents: bool) -> Result<Sn
                 .map_or(true, |elapsed| elapsed < age)
         }) {
             Err("younger than selected age; entire operation retained".into())
-        } else if skip_retained && !registration_missing(&workpath) {
+        } else if (skip_retained || allow_squash) && !registration_missing(&workpath) {
             Err("worktree registration marker or path cannot be verified stale; retained".into())
         } else {
-            verify_commits(&path, &result.refs)
+            verify_commits(
+                &path,
+                &result.common,
+                &result.refs,
+                result.remote.as_ref().zip(progress.as_ref()),
+            )
         };
-        if let Err(error) = verification {
-            if skip_retained {
-                result.retained.insert(name, error);
-                continue;
+        match verification {
+            Ok(Some(loss)) => {
+                result.losses.insert(name.clone(), loss);
             }
-            return Err(format!("registration {name}: {error}"));
+            Ok(None) => {}
+            Err(error) => {
+                if skip_retained {
+                    result.retained.insert(name, error);
+                    continue;
+                }
+                return Err(format!("registration {name}: {error}"));
+            }
         }
         selected_paths.insert(workpath.clone());
         if skip_retained {
@@ -554,6 +652,9 @@ fn inspect(age: Duration, skip_retained: bool, keep_contents: bool) -> Result<Sn
         return Err("Git prune scope differs from verified candidates; retained".into());
     }
     result.preview = preview;
+    if let Some(progress) = progress {
+        progress.finish();
+    }
     Ok(result)
 }
 
@@ -601,7 +702,12 @@ fn collect(
     Ok(())
 }
 
-fn verify_commits(path: &Path, refs: &str) -> Result<(), String> {
+fn verify_commits(
+    path: &Path,
+    common: &Path,
+    refs: &str,
+    allow_squash: Option<(&OriginProof, &crate::Progress)>,
+) -> Result<Option<HistoryLoss>, String> {
     // Validate before any command opens this registration as a repository.
     // Per-worktree config is loaded before -c overrides, including includes.
     if path.join("config.worktree").exists() {
@@ -653,8 +759,12 @@ fn verify_commits(path: &Path, refs: &str) -> Result<(), String> {
     .map_err(|_| "staged or unverifiable index; retained")?;
     let mut commits = BTreeSet::from([head.trim().to_owned()]);
     add_fetch_heads(path, &mut commits)?;
-    if let Ok(orig) = fs::read_to_string(path.join("ORIG_HEAD")) {
-        commits.insert(orig.trim().into());
+    match fs::read_to_string(path.join("ORIG_HEAD")) {
+        Ok(orig) => {
+            commits.insert(orig.trim().into());
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => return Err("unreadable ORIG_HEAD; retained".into()),
     }
     let logs = path.join("logs");
     if logs.exists() {
@@ -684,10 +794,83 @@ fn verify_commits(path: &Path, refs: &str) -> Result<(), String> {
     args.push("--not");
     args.extend(refs.lines());
     args.push("--");
-    if !registration_git(path, &args)?.trim().is_empty() {
-        return Err("unique registered HEAD/reflog/FETCH_HEAD commits are not reachable from retained refs; entire operation retained".into());
+    if registration_git(path, &args)?.trim().is_empty() {
+        return Ok(None);
     }
-    Ok(())
+    let Some((remote, progress)) = allow_squash else {
+        return Err("unique registered HEAD/reflog/FETCH_HEAD commits are not reachable from retained refs; entire operation retained".into());
+    };
+    let (branch, target) = remote
+        .as_ref()
+        .map_err(|error| format!("origin default branch cannot be verified: {error}; retained"))?;
+    let registration_common = registration_git(
+        path,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    if fs::canonicalize(registration_common.trim())
+        .map_err(|_| "unverifiable registration common directory; retained")?
+        != fs::canonicalize(common)
+            .map_err(|_| "unverifiable repository common directory; retained")?
+    {
+        return Err("registration points to a different Git object store; retained".into());
+    }
+    let head = head.trim();
+    // Never relax protection for a symbolic branch or uncertain HEAD.
+    if fs::read_to_string(path.join("HEAD"))
+        .map_err(|_| "unreadable HEAD; retained")?
+        .trim()
+        != head
+    {
+        return Err("unique history is only eligible for a detached HEAD; retained".into());
+    }
+    // All recorded identities must be commits. A tag/object whose commit
+    // happens to be an ancestor is not evidence that its identity is retained.
+    for oid in &commits {
+        if registration_git(path, &["cat-file", "-t", oid])?.trim() != "commit" {
+            return Err("non-commit registered history cannot be verified; retained".into());
+        }
+    }
+    // Anything reachable from auxiliary records but not from either the
+    // detached tip or retained refs is outside the opt-in's authorized loss.
+    let mut extra = vec!["rev-list", "--max-count=1"];
+    extra.extend(commits.iter().map(String::as_str));
+    extra.extend(["--not", head]);
+    extra.extend(refs.lines());
+    extra.push("--");
+    if !registration_git(path, &extra)?.trim().is_empty() {
+        return Err(
+            "unique reflog/ORIG_HEAD/FETCH_HEAD history outside detached HEAD ancestry; retained"
+                .into(),
+        );
+    }
+    let mut lost = vec!["rev-list", head, "--not"];
+    lost.extend(refs.lines());
+    lost.push("--");
+    let output = registration_git(path, &lost)?;
+    let lost: BTreeSet<String> = output
+        .lines()
+        .map(|oid| {
+            if crate::valid_oid(oid) {
+                Ok(oid.to_owned())
+            } else {
+                Err("invalid potentially unreachable commit; retained")
+            }
+        })
+        .collect::<Result<_, _>>()?;
+    if !lost.contains(head) {
+        return Err("detached HEAD loss cannot be verified; retained".into());
+    }
+    // Use the same immutable-tree, first-parent changed-path comparison as br,
+    // not PR data, patch similarity, or the optional virtual-merge extension.
+    if !crate::squash_included(&[head], target, progress)?.contains(head) {
+        return Err(format!(
+            "no exact squash inclusion in origin/{branch} history; retained"
+        ));
+    }
+    Ok(Some(HistoryLoss {
+        head: head.to_owned(),
+        commits: lost,
+    }))
 }
 
 // FETCH_HEAD can be the only remaining name for a fetched commit. Include
