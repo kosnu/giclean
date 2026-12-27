@@ -27,6 +27,7 @@ pub enum Eligibility {
 pub enum ReasonCode {
     Merged,
     SquashIncluded,
+    VirtualMergeIncluded,
     InactiveMerged,
     ProtectedBranch,
     BranchInUse,
@@ -60,6 +61,7 @@ impl ReasonCode {
         match self {
             Self::Merged => "merged",
             Self::SquashIncluded => "squash_included",
+            Self::VirtualMergeIncluded => "virtual_merge_included",
             Self::InactiveMerged => "inactive_merged",
             Self::ProtectedBranch => "protected_branch",
             Self::BranchInUse => "branch_in_use",
@@ -91,7 +93,10 @@ impl ReasonCode {
 
     pub fn eligibility(self) -> Eligibility {
         match self {
-            Self::Merged | Self::SquashIncluded | Self::InactiveMerged => Eligibility::Deletable,
+            Self::Merged
+            | Self::SquashIncluded
+            | Self::VirtualMergeIncluded
+            | Self::InactiveMerged => Eligibility::Deletable,
             Self::StateChanged
             | Self::TargetMissing
             | Self::PathUnavailable

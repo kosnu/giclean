@@ -2189,6 +2189,34 @@ mod unix {
     }
 
     #[test]
+    fn virtual_merge_failure_never_authorizes_deletion() {
+        for hook in [
+            "if [ \"$1\" = merge-tree ]; then exit 91; fi",
+            "if [ \"$1\" = merge-tree ]; then cat >/dev/null; printf 'invalid'; exit 0; fi",
+        ] {
+            let repo = Repo::new();
+            fs::write(repo.work.join("shared"), virtual_changes("first", "last")).unwrap();
+            repo.git(&["add", "shared"]);
+            repo.git(&["commit", "-m", "base"]);
+            repo.git(&["branch", "already-merged"]);
+            repo.git(&["switch", "-c", "feature"]);
+            fs::write(repo.work.join("shared"), virtual_changes("feature", "last")).unwrap();
+            repo.git(&["commit", "-am", "feature"]);
+            repo.git(&["switch", "main"]);
+            fs::write(repo.work.join("shared"), virtual_changes("first", "main")).unwrap();
+            repo.git(&["commit", "-am", "main"]);
+            repo.git(&["merge", "--squash", "feature"]);
+            repo.git(&["commit", "-m", "integrate"]);
+            repo.git(&["push", "origin", "main"]);
+            let before = repo.git(&["show-ref"]);
+            let output = shim(&repo, hook).output().unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            assert!(output.stdout.is_empty());
+            assert_eq!(repo.git(&["show-ref"]), before);
+        }
+    }
+
+    #[test]
     fn squash_batches_large_diffs_and_shared_trees_without_changing_eligibility() {
         let repo = Repo::with_format("sha256");
         let base = repo.git(&["rev-parse", "HEAD"]);
@@ -2263,7 +2291,7 @@ mod unix {
         assert_eq!(repo.git(&["show-ref"]), before);
         assert!(!repo.work.join(".git/FETCH_HEAD").exists());
         let calls = fs::read_to_string(repo.root.join("calls")).unwrap();
-        assert_eq!(calls.lines().filter(|call| *call == "rev-parse").count(), 5);
+        assert_eq!(calls.lines().filter(|call| *call == "rev-parse").count(), 6);
         assert_eq!(calls.lines().filter(|call| *call == "diff-tree").count(), 2);
         assert_eq!(calls.lines().filter(|call| *call == "ls-remote").count(), 1);
         assert!(
@@ -2695,3 +2723,152 @@ fn json_and_explain_together_keep_stdout_machine_readable() {
 #[path = "explain/audit.rs"]
 mod audit_tests;
 include!("interactive.rs.inc");
+
+fn virtual_changes(first: &str, last: &str) -> String {
+    format!(
+        "{first}\n{}\n{last}\n",
+        (1..12)
+            .map(|i| format!("line-{i}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    )
+}
+
+#[test]
+fn virtual_merge_proves_full_historical_tree_without_mutating_dry_run() {
+    for format in ["sha1", "sha256"] {
+        let repo = Repo::with_format(format);
+        // Fixture setup must not start asynchronous Git maintenance that
+        // repacks objects concurrently with the read-only CLI verification.
+        repo.git(&["config", "gc.auto", "0"]);
+        repo.git(&["config", "maintenance.auto", "false"]);
+        fs::write(repo.work.join("shared"), virtual_changes("first", "last")).unwrap();
+        repo.git(&["add", "shared"]);
+        repo.git(&["commit", "-m", "base shared"]);
+        repo.git(&["switch", "-c", "feature"]);
+        fs::write(repo.work.join("shared"), virtual_changes("feature", "last")).unwrap();
+        if format == "sha256" {
+            fs::write(repo.work.join("independent-add"), "").unwrap();
+            repo.git(&["add", "independent-add"]);
+        }
+        repo.git(&["commit", "-am", "feature first line"]);
+        repo.git(&["switch", "main"]);
+        fs::write(repo.work.join("shared"), virtual_changes("first", "main")).unwrap();
+        if format == "sha256" {
+            fs::write(repo.work.join("independent-add"), "main content\n").unwrap();
+            repo.git(&["add", "independent-add"]);
+        }
+        repo.git(&["commit", "-am", "main last line"]);
+        repo.git(&["merge", "--squash", "feature"]);
+        repo.git(&["commit", "-m", "integrate feature"]);
+        let integration = repo.git(&["rev-parse", "HEAD"]);
+        fs::write(repo.work.join("shared"), virtual_changes("later", "main")).unwrap();
+        repo.git(&["commit", "-am", "edit after integration"]);
+        if format == "sha256" {
+            // Distinct historical trees trigger reachable-object filtering.
+            // A clean add/add merge need not retain the topic's empty blob.
+            assert_eq!(
+                fs::read_to_string(repo.work.join("independent-add")).unwrap(),
+                "main content\n"
+            );
+            let rows = repo.git(&["ls-tree", "HEAD"]);
+            let mut tip = repo.git(&["rev-parse", "HEAD"]);
+            for i in 0..130 {
+                let blob = repo.git_input(
+                    &["hash-object", "-w", "--stdin"],
+                    format!("history marker {i}\n").as_bytes(),
+                );
+                let tree = repo.git_input(
+                    &["mktree"],
+                    format!("{rows}\n100644 blob {blob}\thistory-marker\n").as_bytes(),
+                );
+                tip = repo.git(&["commit-tree", &tree, "-p", &tip, "-m", "later history"]);
+            }
+            repo.git(&["reset", "--hard", &tip]);
+        }
+        repo.git(&["push", "origin", "main"]);
+        // An additional change after the proven tip must never be deleted.
+        repo.git(&["switch", "-c", "extra", "feature"]);
+        fs::write(repo.work.join("extra"), "unmerged").unwrap();
+        repo.git(&["add", "extra"]);
+        repo.git(&["commit", "-m", "extra"]);
+        repo.git(&["switch", "main"]);
+        let refs = repo.git(&["show-ref"]);
+        let index = fs::read(repo.work.join(".git/index")).unwrap();
+        fn objects(dir: &Path) -> Vec<PathBuf> {
+            let mut paths = Vec::new();
+            for item in fs::read_dir(dir).unwrap() {
+                let path = item.unwrap().path();
+                if path.is_dir() {
+                    paths.extend(objects(&path));
+                } else {
+                    paths.push(path);
+                }
+            }
+            paths.sort();
+            paths
+        }
+        let before = objects(&repo.work.join(".git/objects"));
+        let preview =
+            checked(
+                repo.cli()
+                    .env("TMPDIR", &repo.work)
+                    .args(["br", "--dry-run", "--explain"]),
+            );
+        let out = text(&preview.stdout);
+        assert!(out.contains("candidate: feature"), "{out}");
+        assert!(out.contains("clean virtual merge exactly matches"), "{out}");
+        assert!(out.contains(&integration), "{out}");
+        assert!(!out.contains("candidate: extra"), "{out}");
+        assert_eq!(before, objects(&repo.work.join(".git/objects")));
+        assert_eq!(index, fs::read(repo.work.join(".git/index")).unwrap());
+        assert_eq!(refs, repo.git(&["show-ref"]));
+        assert_eq!(
+            fs::read_to_string(repo.work.join("shared")).unwrap(),
+            virtual_changes("later", "main")
+        );
+        assert!(!repo.work.join(".git/FETCH_HEAD").exists());
+        assert_eq!(
+            text(&checked(repo.cli().arg("br")).stdout),
+            "feature: deleted"
+        );
+        assert!(!repo.exists("feature"));
+        assert!(repo.exists("extra"));
+    }
+}
+
+#[test]
+fn virtual_merge_retains_conflicting_or_discarded_changes() {
+    for custom in [false, true] {
+        let repo = Repo::new();
+        fs::write(repo.work.join("shared"), virtual_changes("first", "last")).unwrap();
+        fs::write(repo.work.join("discard"), "base\n").unwrap();
+        if custom {
+            fs::write(repo.work.join(".gitattributes"), "discard merge=ours\n").unwrap();
+            repo.git(&["config", "merge.ours.driver", "true"]);
+        }
+        repo.git(&["add", "."]);
+        repo.git(&["commit", "-m", "base shared"]);
+        repo.git(&["switch", "-c", "feature"]);
+        fs::write(repo.work.join("shared"), virtual_changes("feature", "last")).unwrap();
+        fs::write(repo.work.join("discard"), "feature\n").unwrap();
+        repo.git(&["commit", "-am", "feature"]);
+        repo.git(&["switch", "main"]);
+        fs::write(repo.work.join("shared"), virtual_changes("first", "main")).unwrap();
+        fs::write(repo.work.join("discard"), "main\n").unwrap();
+        repo.git(&["commit", "-am", "main"]);
+        // Record the apparent integration while retaining main's conflicting
+        // content. An ours driver succeeds, but would lose the topic change.
+        if custom {
+            repo.git(&["merge", "--squash", "feature"]);
+        } else {
+            fs::write(repo.work.join("shared"), virtual_changes("feature", "main")).unwrap();
+            repo.git(&["add", "shared"]);
+        }
+        repo.git(&["commit", "-m", "partial integration"]);
+        repo.git(&["push", "origin", "main"]);
+        let output = checked(repo.cli().arg("br"));
+        assert!(output.stdout.is_empty(), "{}", text(&output.stdout));
+        assert!(repo.exists("feature"));
+    }
+}
