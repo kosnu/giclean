@@ -5,10 +5,10 @@
 ```sh
 giclean br --dry-run --explain  # 削除候補と、残す理由を確認
 giclean br --interactive        # 候補から選び、yes で削除を確定
-giclean br --execute            # 確認なしで削除
+giclean br            # 確認なしで削除
 ```
 
-非対話の整理は `--dry-run` か `--execute` のいずれかが必須です。モード無指定では削除しません。以前の `giclean br` は `giclean br --execute` に変更してください。
+非対話の整理は既定で実行します。候補確認のみの場合は `--dry-run` を指定します。
 
 ## 何が消える・残るか
 
@@ -31,14 +31,13 @@ giclean br --execute            # 確認なしで削除
 | オプション | 用途 |
 | --- | --- |
 | `--dry-run` | 削除せず候補を確認 |
-| `--execute` | 確認なしで安全な候補を削除 |
 | `--explain` | 候補・保持の理由と実行結果を表示。単独では削除を止めない |
 | `--interactive` | 端末上で候補の番号をスペース区切りで選択。空入力・`q`・EOF・確認の拒否でキャンセル |
 | `--review-retained NAME` | 保留ブランチを名前指定で個別確認。通常の自動判定とは独立 |
 | `--format json` | [JSON 出力](../json-output.md) |
 | `--help` | ヘルプ |
 
-`--interactive` は `--dry-run`・`--execute`・JSON 出力・パイプと併用できません。選択しても保護条件は解除されず、削除直前に変化した対象は残します。
+`--interactive` は `--dry-run`・JSON 出力・パイプと併用できません。選択しても保護条件は解除されず、削除直前に変化した対象は残します。
 
 ### 保留ブランチを個別に整理する
 

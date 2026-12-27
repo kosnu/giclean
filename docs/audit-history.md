@@ -4,7 +4,7 @@
 
 ```sh
 giclean --audit-log /private/logs/preview-001.jsonl br --dry-run
-giclean --audit-log /private/logs/cleanup-001.jsonl wt -d 5 --execute
+giclean --audit-log /private/logs/cleanup-001.jsonl wt -d 5
 ```
 
 親ディレクトリは自分で用意し、他ユーザーが書き換えられない保存先を選ぶ。
@@ -22,7 +22,7 @@ failed / skipped / not_attempted）と Git オブジェクト ID を残す。
 パス、リポジトリ名、ブランチ名、リモート URL、セッション内容、ファイル内容、
 任意の引数・エラー本文は残さない。ただしオブジェクト ID もリポジトリを
 知る人には照合可能なので、公開ログや共有フォルダーへ置かない。
-統合 `wt --execute` / `wt --dry-run` では消失登録の結果も `kind: "registration"` で記録する。`batch` / 単独の `wt prune` はコマンド全体の成否のみで、対象別結果はない
+統合 `wt` / `wt --dry-run` では消失登録の結果も `kind: "registration"` で記録する。`batch` / 単独の `wt prune` はコマンド全体の成否のみで、対象別結果はない
 （`target_results_available: false`）。成功だけでは削除件数や保留なしを意味しない。
 `wt prune` のログのコマンド種別は互換性のため `wt-prune` のままです。
 対象別詳細が必要なら各リポジトリで `br` / `wt` と `--explain` を利用する。

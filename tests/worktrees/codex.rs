@@ -67,7 +67,7 @@ fn codex_home_keeps_every_tree_without_interpreting_session_contents_or_age() {
             let mut command = repo.wt_cli();
             command
                 .args(["wt", "--existing-only", "-d", "3", "--format", "json"])
-                .arg(if dry { "--dry-run" } else { "--execute" });
+                .args(dry.then_some("--dry-run"));
             let output = command.output().unwrap();
             for tree in [&first, &second] {
                 assert_unknown(&output, tree, "codex: incomplete_coverage", "not_attempted");
@@ -119,15 +119,7 @@ fn codex_home_configuration_and_path_failures_are_unknown() {
         let output = repo
             .wt_cli()
             .env("CODEX_HOME", value)
-            .args([
-                "wt",
-                "--execute",
-                "--existing-only",
-                "-d",
-                "3",
-                "--format",
-                "json",
-            ])
+            .args(["wt", "--existing-only", "-d", "3", "--format", "json"])
             .output()
             .unwrap();
         assert_unknown(
@@ -153,15 +145,7 @@ fn codex_home_configuration_and_path_failures_are_unknown() {
             command.env_remove("HOME");
         }
         let output = command
-            .args([
-                "wt",
-                "--execute",
-                "--existing-only",
-                "-d",
-                "3",
-                "--format",
-                "json",
-            ])
+            .args(["wt", "--existing-only", "-d", "3", "--format", "json"])
             .output()
             .unwrap();
         assert_unknown(
@@ -176,15 +160,7 @@ fn codex_home_configuration_and_path_failures_are_unknown() {
         .wt_cli()
         .env_remove("HOME")
         .env("CODEX_HOME", custom)
-        .args([
-            "wt",
-            "--execute",
-            "--existing-only",
-            "-d",
-            "3",
-            "--format",
-            "json",
-        ])
+        .args(["wt", "--existing-only", "-d", "3", "--format", "json"])
         .output()
         .unwrap();
     assert_unknown(
@@ -211,15 +187,7 @@ fn codex_default_home_alias_and_inaccessible_children_cannot_clear_protection() 
         };
         let output = repo
             .wt_cli()
-            .args([
-                "wt",
-                "--execute",
-                "--existing-only",
-                "-d",
-                "3",
-                "--format",
-                "json",
-            ])
+            .args(["wt", "--existing-only", "-d", "3", "--format", "json"])
             .output()
             .unwrap();
         assert_unknown(&output, &tree, detail, "not_attempted");
@@ -243,7 +211,7 @@ fn codex_new_home_or_source_failure_after_initial_inspection_vetoes_deletion() {
             command
                 .env("HOME", home)
                 .args(["wt", "--existing-only", "-d", "3", "--format", "json"])
-                .arg(if dry { "--dry-run" } else { "--execute" });
+                .args(dry.then_some("--dry-run"));
             let output = command.output().unwrap();
             let detail = if action.starts_with("mkdir") {
                 "codex: incomplete_coverage"
@@ -273,7 +241,7 @@ esac"#,
         let mut command = repo.wt_cli();
         command
             .args(["wt", "--existing-only", "-d", "3", "--format", "json"])
-            .arg(if dry { "--dry-run" } else { "--execute" });
+            .args(dry.then_some("--dry-run"));
         let output = command.output().unwrap();
         assert_unknown(&output, &tree, "codex: incomplete_coverage", "skipped");
     }
@@ -296,11 +264,12 @@ fn codex_home_protection_is_inherited_by_batch_wt() {
     repo.pr(&tip, "topic", &merged, old_time());
     let home = repo.root.join("custom-codex");
     fs::create_dir(&home).unwrap();
-    for mode in ["--dry-run", "--execute"] {
+    for mode in [&["--dry-run"][..], &[][..]] {
         let output = checked(
             repo.wt_cli()
                 .env("CODEX_HOME", &home)
-                .args(["batch", "wt", "-d", "3", mode, "--explain"])
+                .args(["batch", "wt", "-d", "3", "--explain"])
+                .args(mode)
                 .arg(&repo.work),
         );
         assert!(text(&output.stdout).contains("codex: incomplete_coverage"));
@@ -372,7 +341,7 @@ fn codex_observations_distinguish_worktree_paths_and_preserve_git_checks() {
         let mut command = repo.wt_cli();
         command
             .args(["wt", "--existing-only", "-d", "3", "--format", "json"])
-            .arg(if dry { "--dry-run" } else { "--execute" });
+            .args(dry.then_some("--dry-run"));
         let output = command.output().unwrap();
         assert_agent(
             &output,
@@ -435,15 +404,7 @@ fn incomplete_index_or_failed_live_observation_keeps_worktree() {
     fs::write(&extra, "SYNTHETIC_DO_NOT_OUTPUT").unwrap();
     let output = repo
         .wt_cli()
-        .args([
-            "wt",
-            "--execute",
-            "--existing-only",
-            "-d",
-            "3",
-            "--format",
-            "json",
-        ])
+        .args(["wt", "--existing-only", "-d", "3", "--format", "json"])
         .output()
         .unwrap();
     assert_unknown(
@@ -458,15 +419,7 @@ fn incomplete_index_or_failed_live_observation_keeps_worktree() {
         fs::write(&marker, "").unwrap();
         let output = repo
             .wt_cli()
-            .args([
-                "wt",
-                "--execute",
-                "--existing-only",
-                "-d",
-                "3",
-                "--format",
-                "json",
-            ])
+            .args(["wt", "--existing-only", "-d", "3", "--format", "json"])
             .output()
             .unwrap();
         assert_unknown(&output, &tree, "codex: read_failed", "not_attempted");
@@ -492,7 +445,7 @@ fn codex_becoming_active_during_git_checks_vetoes_candidate_and_deletion() {
         .unwrap();
         let mut cmd = repo.wt_cli();
         cmd.args(["wt", "--existing-only", "-d", "3", "--format", "json"])
-            .arg(if dry { "--dry-run" } else { "--execute" });
+            .args(dry.then_some("--dry-run"));
         let output = cmd.output().unwrap();
         assert_agent(&output, &tree, "agent_active", "codex: active", "skipped");
         assert!(tree.exists());

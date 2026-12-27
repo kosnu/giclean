@@ -11,7 +11,7 @@ fn audit_opt_in_records_outcomes_without_names_or_paths() {
             .cli()
             .arg("--audit-log")
             .arg(&log)
-            .args(["br", "--execute"])
+            .args(["br"])
             .output()
             .unwrap(),
     );
@@ -60,7 +60,7 @@ fn audit_dry_run_and_failed_commands_are_not_deletions() {
             .cli()
             .arg("--audit-log")
             .arg(&failed)
-            .args(["br", "--execute", "--invalid-private-value"])
+            .args(["br", "--invalid-private-value"])
             .output()
             .unwrap()
             .status
@@ -83,7 +83,7 @@ fn audit_setup_failure_and_existing_file_leave_refs_unchanged() {
                 .cli()
                 .arg("--audit-log")
                 .arg(path)
-                .args(["br", "--execute"])
+                .args(["br"])
                 .output()
                 .unwrap()
                 .status
@@ -108,7 +108,7 @@ fn audit_refuses_symlink() {
             .cli()
             .arg("--audit-log")
             .arg(link)
-            .args(["br", "--execute"])
+            .args(["br"])
             .output()
             .unwrap()
             .status
@@ -192,7 +192,7 @@ fn combined_prefix_errors_do_not_mutate_or_overwrite() {
             .arg(&config)
             .arg("--audit-log")
             .arg(&log)
-            .args(["br", "--execute"])
+            .args(["br"])
             .output()
             .unwrap()
             .status
@@ -210,7 +210,7 @@ fn combined_prefix_errors_do_not_mutate_or_overwrite() {
             .arg(&config)
             .arg("--audit-log")
             .arg(&log)
-            .args(["br", "--execute"])
+            .args(["br"])
             .output()
             .unwrap()
             .status

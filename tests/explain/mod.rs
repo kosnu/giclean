@@ -24,7 +24,7 @@ fn explain_br_covers_candidates_and_protected_and_unmerged_branches() {
     }
     assert_eq!(repo.git(&["show-ref"]), before);
     assert!(!repo.work.join(".git/FETCH_HEAD").exists());
-    let output = checked(repo.cli().args(["br", "--execute", "--explain"]));
+    let output = checked(repo.cli().args(["br", "--explain"]));
     assert!(text(&output.stdout).contains("merged: deleted"));
     assert!(!repo.exists("merged"));
     assert!(repo.exists("master"));
@@ -45,17 +45,9 @@ fn explain_rejects_duplicate_or_unrelated_flags_without_git() {
     let repo = Repo::new();
     for args in [
         vec!["--explain"],
-        vec!["br", "--execute", "--explain", "--explain"],
-        vec!["br", "--execute", "--explain", "--unknown"],
-        vec![
-            "wt",
-            "--execute",
-            "--existing-only",
-            "-d",
-            "3",
-            "--explain",
-            "--explain",
-        ],
+        vec!["br", "--explain", "--explain"],
+        vec!["br", "--explain", "--unknown"],
+        vec!["wt", "--existing-only", "-d", "3", "--explain", "--explain"],
     ] {
         let output = repo.cli().env("PATH", "").args(&args).output().unwrap();
         assert_eq!(output.status.code(), Some(2), "{args:?}");

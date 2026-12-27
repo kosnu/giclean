@@ -4,7 +4,7 @@
 
 ```sh
 giclean wt -d 3 --dry-run --explain  # 両方の対象の候補と保持理由
-giclean wt -d 3 --execute            # 両方の対象を安全に整理
+giclean wt -d 3            # 両方の対象を安全に整理
 giclean wt -d 3 --existing-only --dry-run # 実体があるworktreeのみ確認
 giclean wt -d 3 --interactive        # 従来の実体あり候補の対話選択
 giclean wt -h 12 --dry-run            # 待機時間を12時間に指定
@@ -14,9 +14,9 @@ giclean wt -h 12 --dry-run            # 待機時間を12時間に指定
 
 ## 登録だけを整理する
 
-作業フォルダを削除せず、消失した worktree の古い登録だけを整理するには、サブコマンド [`giclean wt prune`](wt-prune.md) を使います。`wt --dry-run` / `wt --execute` は両方の対象を扱い、登録だけの処理には `wt prune` を使用します。
+作業フォルダを削除せず、消失した worktree の古い登録だけを整理するには、サブコマンド [`giclean wt prune`](wt-prune.md) を使います。通常の `wt` は確認時も実行時も両方の対象を扱い、登録だけの処理には `wt prune` を使用します。
 
-**破壊的変更:** 非対話の `wt` は `--dry-run` か `--execute` が必須です。旧 `wt -d 3` と同じ対象を整理するには `wt -d 3 --existing-only --execute` を使います。単体と batch で既定の対象範囲を統一し、両方とも実体と消失登録を扱います。実体のみをプレビューするには `--existing-only --dry-run` を使います。`--interactive` と `--review-retained` は従来の個別操作のままで、登録個別確認は `wt prune --review-retained` とします。
+**破壊的変更:** 非対話の `wt` は既定で実行します。旧 `wt -d 3` の実体のみの対象範囲を維持するには `wt -d 3 --existing-only` を使います。単体と batch で既定の対象範囲を統一し、両方とも実体と消失登録を扱います。実体のみをプレビューするには `--existing-only --dry-run` を使います。`--interactive` と `--review-retained` は従来の個別操作のままで、登録個別確認は `wt prune --review-retained` とします。
 
 統合実行では両方の候補を事前に検査し、消失登録を選択的に隔離・再検査して整理した後、事前に選んだ実体ありの worktree だけを再検査して削除します。安全確認できない対象は保持し、別の安全な対象を整理します。構造的な検査失敗で処理を停止し、後半の処理失敗時も既に削除したものは戻しません。
 
@@ -44,7 +44,6 @@ Codex の利用状況を worktree ごとに観測し、利用中・判定不能�
 | --- | --- |
 | `-d` / `--days`、`-h` / `--hours` | 待機時間。正の整数でどちらか一つを指定。[設定ファイル](../configuration.md)の値も利用可能 |
 | `--dry-run` | 両方の削除候補を確認。削除しない |
-| `--execute` | 両方を明示的に整理 |
 | `--existing-only` | 従来の実体あり worktree のみに限定 |
 | `--allow-squash-history-loss` | 消失登録のみに適用する[明示許可](wt-prune.md#squash-で取り込まれた消失登録を整理する) |
 | `--explain` | 候補・保持の理由、確認できた時刻、実行結果を表示。単独では削除を止めない |
@@ -58,7 +57,7 @@ Codex の利用状況を worktree ごとに観測し、利用中・判定不能�
 | `--format json` | [JSON 出力](../json-output.md) |
 | `--help` | ヘルプ。`-h` は時間指定 |
 
-`--interactive` は `--dry-run`・`--execute`・JSON 出力・パイプと併用できません。選択や追加オプションは、取り込み確認・待機時間・その他の保護を解除しません。
+`--interactive` は `--dry-run`・JSON 出力・パイプと併用できません。選択や追加オプションは、取り込み確認・待機時間・その他の保護を解除しません。
 
 ### 保留 worktree の利用状況を個別に判断する
 

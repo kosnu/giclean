@@ -11,8 +11,7 @@ pub const HELP: &str = "giclean batch — Clean multiple repositories
 Usage: giclean batch <br|wt> [options] [paths...]
 
 Options:
-  --dry-run          Preview only (required unless --execute is supplied)
-  --execute          Explicitly authorize cleanup without confirmation
+  --dry-run          Preview only (cleanup runs by default)
   --max-depth N      Search depth from each root (default: 3)
   --exclude NAME     Skip directories with this exact basename (repeatable)
   --explain          Include existing cleanup explanations
@@ -77,7 +76,7 @@ fn parse(args: &[OsString], policy: &crate::worktrees::IgnoredPolicy) -> Result<
     let mut excludes = Vec::new();
     let mut max_depth = 3;
     let mut depth_seen = false;
-    let mut mode = None;
+    let mut dry_run = false;
     let mut format_seen = false;
     let mut json = false;
     let mut existing_only = false;
@@ -89,8 +88,8 @@ fn parse(args: &[OsString], policy: &crate::worktrees::IgnoredPolicy) -> Result<
                 roots.extend(args.map(PathBuf::from));
                 break;
             }
-            Some("--dry-run" | "--execute") => {
-                crate::set_cleanup_mode(&mut mode, arg == "--dry-run")?;
+            Some("--dry-run") => {
+                crate::set_dry_run(&mut dry_run)?;
             }
             Some("--max-depth") => {
                 if depth_seen {
@@ -156,7 +155,6 @@ fn parse(args: &[OsString], policy: &crate::worktrees::IgnoredPolicy) -> Result<
             _ => roots.push(PathBuf::from(arg)),
         }
     }
-    let dry_run = crate::resolve_cleanup_mode(mode, crate::Invocation::Automatic)?;
     if cleanup[0] == "wt" {
         if existing_only {
             cleanup.push("--existing-only".into());
@@ -165,11 +163,9 @@ fn parse(args: &[OsString], policy: &crate::worktrees::IgnoredPolicy) -> Result<
             policy.append_cli_args(&mut cleanup);
         }
     }
-    cleanup.push(if dry_run {
-        "--dry-run".into()
-    } else {
-        "--execute".into()
-    });
+    if dry_run {
+        cleanup.push("--dry-run".into());
+    }
     if json {
         cleanup.extend(["--format".into(), "json".into()]);
     }

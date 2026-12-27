@@ -16,7 +16,7 @@ use crate::{Action, git, git_command_text, git_text, progress::Progress, valid_o
 
 pub const HELP: &str = "giclean wt — Clean worktrees and stale registrations
 
-Usage: giclean wt (-d <days> | -h <hours>) (--dry-run | --execute | --interactive | --review-retained PATH) [--existing-only] [--explain] [--include-detached] [--format text|json]
+Usage: giclean wt (-d <days> | -h <hours>) [--dry-run] [--interactive | --review-retained PATH] [--existing-only] [--explain] [--include-detached] [--format text|json]
                   [--allow-ignored <path>]... [--allow-ignored-if-same-as-main <path>]... [--no-ignored-policy]
 
 Subcommands:
@@ -30,7 +30,6 @@ Options:
   --interactive       Select individual candidates in a terminal
   --review-retained PATH  Inspect one worktree; explicitly override unknown agent usage
   --dry-run           Preview existing worktrees and stale registrations
-  --execute           Explicitly clean both scopes
   --existing-only     Restrict preview/execution to existing worktrees
   --allow-squash-history-loss  Explicitly permit verified squash history loss for stale registrations
   --allow-ignored <path>
@@ -46,7 +45,7 @@ Options:
 Requires a GitHub origin and authenticated GitHub CLI (gh).
 Uses PR merge time, verifies inclusion with Git, and keeps branches.
 Protects main/current/locked worktrees and worktrees with local files or changes.
-Specify --dry-run or --execute for automatic cleanup. Both scopes are the default.
+Automatic cleanup runs by default; use --dry-run to preview. Both scopes are the default.
 Use --existing-only for live worktrees only. Interactive and individual review remain existing-only.
 Reads ignored rules from the standard giclean config.toml if present.
 Use --dry-run --explain to preview with reasons.
@@ -65,15 +64,15 @@ pub(crate) fn parse_args(
     let mut allow_ignored = Vec::new();
     let mut allow_same_as_main = Vec::new();
     let mut ignored_policy = None;
-    let mut mode = None;
+    let mut dry_run = false;
     let mut existing_only = false;
     let mut allow_squash = false;
     let mut explain = false;
     let mut include_detached = None;
     let mut args = args.iter();
     while let Some(option) = args.next() {
-        if option == "--dry-run" || option == "--execute" {
-            crate::set_cleanup_mode(&mut mode, option == "--dry-run")?;
+        if option == "--dry-run" {
+            crate::set_dry_run(&mut dry_run)?;
             continue;
         }
         if option == "--existing-only" && !existing_only {
@@ -119,7 +118,7 @@ pub(crate) fn parse_args(
                 Some("-d" | "--days") => 86400,
                 Some("-h" | "--hours") => 3600,
                 _ => return Err(
-                    "use wt (-d <days> | -h <hours>) (--dry-run | --execute) [--explain] [--include-detached]"
+                    "use wt (-d <days> | -h <hours>) [--dry-run] [--explain] [--include-detached]"
                         .into(),
                 ),
             };
@@ -132,10 +131,10 @@ pub(crate) fn parse_args(
     let mut ignored_policy = ignored_policy.unwrap_or(config_policy);
     ignored_policy.add_regenerable(allow_ignored);
     ignored_policy.add_same_as_main(allow_same_as_main);
-    let dry_run = crate::resolve_cleanup_mode(mode, invocation)?;
+    let dry_run = crate::resolve_cleanup_mode(dry_run, invocation)?;
     let combined = invocation == crate::Invocation::Automatic && !existing_only;
     if allow_squash && !combined {
-        return Err("--allow-squash-history-loss requires combined --dry-run or --execute".into());
+        return Err("--allow-squash-history-loss requires combined wt cleanup".into());
     }
     Ok(Action::Worktrees {
         age,
@@ -814,8 +813,11 @@ pub fn clean_all(
             plan.record(report, dry_run);
             plan.write(out, !dry_run, report.explain_details, false)?;
             if dry_run {
-                writeln!(out, "Use wt --execute to apply both cleanup scopes.")
-                    .map_err(|e| e.to_string())?;
+                writeln!(
+                    out,
+                    "Remove --dry-run to apply the selected cleanup scopes."
+                )
+                .map_err(|e| e.to_string())?;
             }
             if !dry_run {
                 let mut confirmed = std::collections::BTreeSet::new();

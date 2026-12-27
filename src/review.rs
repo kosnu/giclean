@@ -64,7 +64,7 @@ pub fn hook(
             }
         ) {
             return Err(
-                "--review-retained cannot be combined with --execute; confirmation is individual"
+                "--review-retained requires individual cleanup without history loss permission"
                     .into(),
             );
         }
