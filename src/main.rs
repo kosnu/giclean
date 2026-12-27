@@ -35,7 +35,7 @@ Usage: giclean <command> [options]
 Commands:
   batch          Clean multiple repositories
   br             Delete merged local branches
-  wt             Delete inactive merged worktrees
+  wt             Clean worktrees and stale registrations
   wt prune       Remove stale worktree registrations only
   repos          Discover Git repositories
 
@@ -83,6 +83,8 @@ enum Action {
     Worktrees {
         age: std::time::Duration,
         include_detached: bool,
+        combined: bool,
+        allow_squash: bool,
         ignored_policy: worktrees::IgnoredPolicy,
         dry_run: bool,
         explain: bool,
@@ -215,27 +217,37 @@ fn run(args: Vec<OsString>, report: &mut RunReport, policy: worktrees::IgnoredPo
             dry_run,
             include_detached,
             ignored_policy,
+            combined,
+            allow_squash,
             ..
         } => {
+            let result = |mut out: &mut dyn Write, report: &mut RunReport| {
+                if combined {
+                    worktrees::clean_all(
+                        age,
+                        dry_run,
+                        include_detached,
+                        &ignored_policy,
+                        allow_squash,
+                        &mut out,
+                        report,
+                    )
+                } else {
+                    worktrees::clean(
+                        age,
+                        dry_run,
+                        include_detached,
+                        &ignored_policy,
+                        &mut out,
+                        report,
+                    )
+                }
+            };
             if format == OutputFormat::Json {
-                let result = worktrees::clean(
-                    age,
-                    dry_run,
-                    include_detached,
-                    &ignored_policy,
-                    &mut io::sink(),
-                    report,
-                );
+                let result = result(&mut io::sink(), report);
                 json_result(&mut out, "wt", dry_run, report, result)
             } else {
-                worktrees::clean(
-                    age,
-                    dry_run,
-                    include_detached,
-                    &ignored_policy,
-                    &mut out,
-                    report,
-                )
+                result(&mut out, report)
             }
         }
     };

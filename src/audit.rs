@@ -67,6 +67,7 @@ impl Audit {
             let (kind, oid) = match &result.target {
                 Target::Branch { oid, .. } => ("branch", oid),
                 Target::Worktree { oid, .. } => ("worktree", oid),
+                Target::Registration { oid, .. } => ("registration", oid),
             };
             let outcome = match result.outcome {
                 Outcome::NotAttempted => "not_attempted",

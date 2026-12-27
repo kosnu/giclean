@@ -8,6 +8,7 @@ struct Config {
     excludes: Vec<OsString>,
     depth: Option<OsString>,
     age: Option<(OsString, OsString)>,
+    include_detached: Option<bool>,
     ignored_policy: crate::worktrees::IgnoredPolicy,
 }
 
@@ -79,6 +80,9 @@ impl Config {
                         directory,
                     )?;
                 }
+                "include-detached" => {
+                    config.include_detached = Some(value.as_bool().ok_or_else(invalid)?);
+                }
                 "ignored" => {
                     let mut regenerable = Vec::new();
                     let mut same_as_main = Vec::new();
@@ -110,7 +114,7 @@ impl Config {
     fn apply(self, mut args: Vec<OsString>) -> Result<Vec<OsString>, String> {
         let command = args.first().and_then(|s| s.to_str());
         let discovery = matches!(command, Some("repos" | "batch"));
-        let wt = command == Some("wt")
+        let wt = matches!(command, Some("wt" | "wt-prune"))
             || (command == Some("batch") && args.get(1).is_some_and(|s| s == "wt"));
         let start = if command == Some("batch") { 2 } else { 1 };
         // Help must keep its exact existing shape, and must not turn into a run.
@@ -125,6 +129,7 @@ impl Config {
         let mut depth = false;
         let mut excludes = false;
         let mut age = false;
+        let mut detached = false;
         let mut paths = false;
         let mut i = start;
         while i < args.len() {
@@ -159,6 +164,9 @@ impl Config {
                     age = true;
                     i += 1;
                 }
+                Some("--include-detached" | "--no-include-detached") if wt => {
+                    detached = true;
+                }
                 Some("--format" | "--allow-ignored" | "--review-retained") => {
                     i += 1;
                 }
@@ -186,6 +194,9 @@ impl Config {
         {
             defaults.extend([flag, value]);
         }
+        if wt && command != Some("wt-prune") && !detached && self.include_detached == Some(true) {
+            defaults.push("--include-detached".into());
+        }
         // Place defaults before any `--`, and roots after the user's options.
         args.splice(start.min(args.len())..start.min(args.len()), defaults);
         if discovery && !paths && !self.paths.is_empty() {
@@ -212,7 +223,7 @@ pub fn resolve(
     } else if skip_default
         || !args
             .first()
-            .is_some_and(|arg| matches!(arg.to_str(), Some("repos" | "batch" | "wt")))
+            .is_some_and(|arg| matches!(arg.to_str(), Some("repos" | "batch" | "wt" | "wt-prune")))
         || args.get(1).is_some_and(|a| a == "--help")
         || (args.first().is_some_and(|a| a == "batch")
             && args.get(2).is_some_and(|a| a == "--help"))
@@ -354,7 +365,6 @@ same-as-main = [".env"]"#,
         );
         for args in [
             &["br", "--dry-run"][..],
-            &["wt-prune", "--dry-run"],
             &["wt", "--help"],
             &["batch", "wt", "--help"],
         ] {
@@ -363,6 +373,10 @@ same-as-main = [".env"]"#,
                 args.iter().map(OsString::from).collect::<Vec<_>>()
             );
         }
+        assert_eq!(
+            apply(config, &["wt-prune", "--dry-run"]),
+            ["wt-prune", "--days", "5", "--dry-run"].map(OsString::from)
+        );
         assert_eq!(
             apply(config, &["repos"]),
             [

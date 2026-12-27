@@ -13,6 +13,11 @@ pub enum Target {
         branch: Option<String>,
         oid: String,
     },
+    Registration {
+        name: String,
+        path: PathBuf,
+        oid: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +34,9 @@ pub enum ReasonCode {
     SquashIncluded,
     VirtualMergeIncluded,
     InactiveMerged,
+    StaleRegistration,
+    RegistrationRetained,
+    RegistrationSquashIncluded,
     ProtectedBranch,
     BranchInUse,
     SymbolicBranch,
@@ -63,6 +71,9 @@ impl ReasonCode {
             Self::SquashIncluded => "squash_included",
             Self::VirtualMergeIncluded => "virtual_merge_included",
             Self::InactiveMerged => "inactive_merged",
+            Self::StaleRegistration => "stale_registration",
+            Self::RegistrationRetained => "registration_retained",
+            Self::RegistrationSquashIncluded => "registration_squash_included",
             Self::ProtectedBranch => "protected_branch",
             Self::BranchInUse => "branch_in_use",
             Self::SymbolicBranch => "symbolic_branch",
@@ -96,14 +107,17 @@ impl ReasonCode {
             Self::Merged
             | Self::SquashIncluded
             | Self::VirtualMergeIncluded
-            | Self::InactiveMerged => Eligibility::Deletable,
+            | Self::InactiveMerged
+            | Self::StaleRegistration
+            | Self::RegistrationSquashIncluded => Eligibility::Deletable,
             Self::StateChanged
             | Self::TargetMissing
             | Self::PathUnavailable
             | Self::NoVerifiedMerge
             | Self::InspectionFailed
             | Self::AgentUnknown
-            | Self::NotInspected => Eligibility::Unknown,
+            | Self::NotInspected
+            | Self::RegistrationRetained => Eligibility::Unknown,
             _ => Eligibility::Protected,
         }
     }

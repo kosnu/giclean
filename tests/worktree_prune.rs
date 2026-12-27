@@ -47,6 +47,8 @@ impl Repo {
     fn run_with_env(&self, args: &[&str], env: &[(&str, &Path)]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_giclean"))
             .current_dir(&self.0)
+            .env("HOME", &self.0)
+            .env_remove("XDG_CONFIG_HOME")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .envs(env.iter().copied())
@@ -97,7 +99,7 @@ fn one_unique_commit_blocks_entire_prune() {
     let r = Repo::new();
     r.stale("safe", false);
     r.stale("unique", true);
-    let o = r.run(&["-d", "1", "--execute"]);
+    let o = r.run(&["-d", "1", "--execute", "--all-or-nothing"]);
     assert!(!o.status.success());
     assert!(r.exists("safe"));
     assert!(r.exists("unique"));
@@ -112,7 +114,11 @@ fn recent_registration_blocks_entire_prune() {
         .unwrap()
         .set_times(FileTimes::new().set_modified(std::time::SystemTime::now()))
         .unwrap();
-    assert!(!r.run(&["-d", "2", "--execute"]).status.success());
+    assert!(
+        !r.run(&["-d", "2", "--execute", "--all-or-nothing"])
+            .status
+            .success()
+    );
     assert!(r.exists("safe"));
     assert!(r.exists("recent"));
 }
@@ -174,7 +180,7 @@ fn unique_reflog_commit_is_retained_even_after_reset() {
     r.git(&["-C", "stale", "reset", "--hard", "main"]);
     fs::remove_dir_all(r.0.join("stale")).unwrap();
     age(&r.0.join(".git/worktrees/stale"));
-    assert!(!r.run(&["-d", "1", "--execute"]).status.success());
+    assert!(r.run(&["-d", "1", "--execute"]).status.success());
     assert!(r.exists("stale"));
 }
 
@@ -187,7 +193,7 @@ fn staged_contents_block_prune() {
     fs::remove_dir_all(r.0.join("stale")).unwrap();
     age(&r.0.join(".git/worktrees/stale"));
     let o = r.run(&["-h", "1", "--execute"]);
-    assert!(!o.status.success());
+    assert!(o.status.success());
     assert!(String::from_utf8_lossy(&o.stderr).contains("index"));
     assert!(r.exists("stale"));
 }
@@ -213,7 +219,10 @@ fn caller_selected_age_is_not_fixed() {
             FileTimes::new().set_modified(std::time::SystemTime::now() - Duration::from_secs(7200)),
         )
         .unwrap();
-    assert!(!r.run(&["-h", "3", "--dry-run"]).status.success());
+    let preview = r.run(&["-h", "3", "--dry-run"]);
+    assert!(preview.status.success());
+    assert!(String::from_utf8_lossy(&preview.stderr).contains("younger than selected age"));
+    assert!(!String::from_utf8_lossy(&preview.stdout).contains("Would prune"));
     assert!(r.run(&["-h", "1", "--dry-run"]).status.success());
     assert!(r.exists("stale"));
 }
@@ -225,7 +234,7 @@ fn replacement_objects_cannot_hide_unique_history() {
     let oid = fs::read_to_string(r.0.join(".git/worktrees/unique/HEAD")).unwrap();
     r.git(&["replace", oid.trim(), "main"]);
     let o = r.run(&["-h", "1", "--execute"]);
-    assert!(!o.status.success());
+    assert!(o.status.success());
     assert!(r.exists("unique"));
 }
 
@@ -252,7 +261,7 @@ fn alternate_clean_index_cannot_hide_registered_staged_changes() {
     r.git(&["read-tree", "HEAD"]);
     for mode in ["--dry-run", "--execute"] {
         let out = r.run_with_env(
-            &["-h", "1", mode],
+            &["-h", "1", mode, "--all-or-nothing"],
             &[("GIT_INDEX_FILE", &r.0.join(".git/index"))],
         );
         assert!(
@@ -300,7 +309,7 @@ fn missing_or_corrupt_registration_index_is_not_substituted() {
             &["-h", "1", "--execute"],
             &[("GIT_INDEX_FILE", &r.0.join(".git/index"))],
         );
-        assert!(!out.status.success());
+        assert!(out.status.success());
         assert!(r.exists("stale"));
         assert!(String::from_utf8_lossy(&out.stderr).contains("index"));
     }
@@ -332,6 +341,8 @@ fn inherited_repo_selection_does_not_redirect_registration_inspection() {
 fn cli(repo: &Repo, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_giclean"))
         .current_dir(&repo.0)
+        .env("HOME", &repo.0)
+        .env_remove("XDG_CONFIG_HOME")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .args(args)
@@ -361,8 +372,11 @@ fn alias_and_canonical_have_equal_results_except_deprecation_warning() {
     }
     // Failure retains every registration for either spelling.
     r.stale("unique", true);
-    let old = cli(&r, &["wt-prune", "-d", "3", "--execute"]);
-    let new = r.run(&["-d", "3", "--execute"]);
+    let old = cli(
+        &r,
+        &["wt-prune", "-d", "3", "--execute", "--all-or-nothing"],
+    );
+    let new = r.run(&["-d", "3", "--execute", "--all-or-nothing"]);
     assert_eq!(old.status.code(), new.status.code());
     assert_eq!(old.stdout, new.stdout);
     assert_eq!(old.stderr, [WARNING.as_bytes(), &new.stderr].concat());
@@ -389,7 +403,7 @@ fn alias_execute_still_only_removes_registration() {
 }
 
 #[test]
-fn config_does_not_supply_prune_age_and_audit_keeps_command_identity() {
+fn config_supplies_prune_age_and_audit_keeps_command_identity() {
     let r = Repo::new();
     r.stale("safe", false);
     // A flag-shaped path must stay a path, not be treated as a command or flag.
@@ -398,9 +412,9 @@ fn config_does_not_supply_prune_age_and_audit_keeps_command_identity() {
         vec!["--config", "wt-prune", "--audit-log", "log-a"],
         vec!["--audit-log", "log-b", "--config", "wt-prune"],
     ] {
-        let args = [&prefix[..], &["wt", "prune", "--execute"]].concat();
+        let args = [&prefix[..], &["wt", "prune", "--dry-run"]].concat();
         let out = cli(&r, &args);
-        assert!(!out.status.success());
+        assert!(out.status.success());
         assert!(!String::from_utf8_lossy(&out.stderr).contains("deprecated"));
         assert!(r.exists("safe"));
     }
@@ -435,6 +449,18 @@ fn config_does_not_supply_prune_age_and_audit_keeps_command_identity() {
             .contains("\"command\":\"wt-prune\"")
     );
     assert!(r.exists("safe"));
+    assert!(
+        !cli(&r, &["--config", "wt-prune", "wt", "prune"])
+            .status
+            .success()
+    );
+    assert!(r.exists("safe"));
+    assert!(
+        cli(&r, &["--config", "wt-prune", "wt", "prune", "--execute"])
+            .status
+            .success()
+    );
+    assert!(!r.exists("safe"));
 }
 
 #[test]
@@ -536,7 +562,7 @@ fn config_does_not_bypass_staged_or_unique_commit_protection() {
         }
         fs::remove_dir_all(r.0.join("keep")).unwrap();
         age(&r.0.join(".git/worktrees/keep"));
-        let out = r.run(&["-d", "5", "--execute"]);
+        let out = r.run(&["-d", "5", "--execute", "--all-or-nothing"]);
         assert!(!out.status.success());
         let error = String::from_utf8_lossy(&out.stderr);
         assert!(
@@ -567,7 +593,7 @@ fn unsupported_or_invalid_config_retains_all_registrations() {
         let admin = r.0.join(".git/worktrees/keep");
         fs::write(admin.join("config.worktree"), config).unwrap();
         age(&admin);
-        let out = r.run(&["-d", "5", "--execute"]);
+        let out = r.run(&["-d", "5", "--execute", "--all-or-nothing"]);
         assert!(!out.status.success(), "{config}");
         assert!(
             String::from_utf8_lossy(&out.stderr).contains("config.worktree"),
@@ -593,7 +619,7 @@ fn recent_config_and_unknown_info_files_are_retained() {
             fs::write(admin.join("config.worktree"), "[core]\nbare = false\n").unwrap();
         }
         let out = r.run(&["-d", "5", "--execute"]);
-        assert!(!out.status.success());
+        assert!(out.status.success());
         assert!(r.exists("keep"));
     }
 }
@@ -635,7 +661,7 @@ fn split_index_metadata_remains_retained() {
     fs::remove_dir_all(r.0.join("keep")).unwrap();
     age(&admin);
     let out = r.run(&["-d", "5", "--execute"]);
-    assert!(!out.status.success());
+    assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("sharedindex."));
     assert!(r.exists("keep"));
 }
@@ -716,7 +742,7 @@ fn codex_pointer_does_not_allow_other_keys_or_unique_history() {
         }
         fs::remove_dir_all(r.0.join("keep")).unwrap();
         age(&r.0.join(".git/worktrees/keep"));
-        let out = r.run(&["-d", "5", "--execute"]);
+        let out = r.run(&["-d", "5", "--execute", "--all-or-nothing"]);
         assert!(!out.status.success(), "{extra}");
         assert!(r.exists("safe") && r.exists("keep"));
     }
@@ -752,7 +778,7 @@ fn fetched_commit_is_verified_even_when_not_for_merge() {
             fs::write(&fetch_head, format!("{record}{record}")).unwrap();
             fs::remove_dir_all(r.0.join("keep")).unwrap();
             age(&admin);
-            let out = r.run(&["-d", "5", "--execute"]);
+            let out = r.run(&["-d", "5", "--execute", "--all-or-nothing"]);
             assert_eq!(
                 out.status.success(),
                 !unique,
@@ -811,9 +837,8 @@ fn empty_fetch_head_is_safe_but_malformed_or_noncommit_records_are_retained() {
         fs::write(admin.join("FETCH_HEAD"), contents).unwrap();
         age(&admin);
         let out = r.run(&["-d", "5", "--execute"]);
-        assert_eq!(
+        assert!(
             out.status.success(),
-            kind == "empty",
             "{kind}: {}",
             String::from_utf8_lossy(&out.stderr)
         );
@@ -828,12 +853,12 @@ fn codex_thread_metadata_remains_protected() {
     let admin = r.0.join(".git/worktrees/keep");
     fs::write(admin.join("codex-thread.json"), "{}").unwrap();
     age(&admin);
-    assert!(!r.run(&["-d", "5", "--execute"]).status.success());
+    assert!(r.run(&["-d", "5", "--execute"]).status.success());
     assert!(r.exists("keep"));
 }
 
 #[test]
-fn skip_retained_only_prunes_safe_missing_registrations() {
+fn default_prune_only_removes_safe_missing_registrations() {
     let r = Repo::new();
     r.stale("safe", false);
     r.stale("unique", true);
@@ -844,7 +869,7 @@ fn skip_retained_only_prunes_safe_missing_registrations() {
     r.git(&["worktree", "lock", "locked"]);
     fs::remove_dir_all(r.0.join("locked")).unwrap();
     let unique = fs::read(r.0.join(".git/worktrees/unique/HEAD")).unwrap();
-    let preview = r.run(&["-d", "5", "--dry-run", "--skip-retained"]);
+    let preview = r.run(&["-d", "5", "--dry-run"]);
     assert!(
         preview.status.success(),
         "{}",
@@ -856,7 +881,7 @@ fn skip_retained_only_prunes_safe_missing_registrations() {
     );
     assert!(String::from_utf8_lossy(&preview.stderr).contains("Retained registration unique"));
     assert!(r.exists("safe"));
-    let out = r.run(&["-d", "5", "--execute", "--skip-retained"]);
+    let out = r.run(&["-d", "5", "--execute"]);
     assert!(
         out.status.success(),
         "{}",
@@ -1199,7 +1224,7 @@ fn explicit_squash_prune_discloses_and_removes_only_registration() {
         r.git(&["commit", "-am", "later change"]);
         r.git(&["push", "origin", "main"]);
         r.git(&["branch", "keep"]);
-        assert!(!r.run(&["-d", "5", "--execute"]).status.success());
+        assert!(r.run(&["-d", "5", "--execute"]).status.success());
         assert!(r.exists("squash"));
         let kept = r.run(&["-d", "5", "--dry-run", "--skip-retained"]);
         assert!(kept.status.success());
@@ -1288,10 +1313,10 @@ fn explicit_squash_prune_retains_partial_or_unique_auxiliary_history() {
         }
         age(&admin);
         r.stale("safe", false);
-        let out = r.run(&["-d", "5", "--execute", ALLOW_SQUASH]);
+        let out = r.run(&["-d", "5", "--execute", ALLOW_SQUASH, "--all-or-nothing"]);
         assert!(!out.status.success(), "{case}");
         assert!(r.exists("safe") && r.exists("squash"));
-        let out = r.run(&["-d", "5", "--execute", ALLOW_SQUASH, "--skip-retained"]);
+        let out = r.run(&["-d", "5", "--execute", ALLOW_SQUASH]);
         assert!(
             out.status.success(),
             "{case}: {}",
@@ -1342,7 +1367,7 @@ fn explicit_squash_prune_uses_latest_remote_and_preserves_safe_cleanup_on_lookup
     ]);
     let before = r.git_result(&["show-ref"]);
     let out = r.run(&["-d", "5", "--execute", ALLOW_SQUASH]);
-    assert!(!out.status.success());
+    assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("no exact squash inclusion"));
     assert!(r.exists("squash"));
     assert_eq!(r.git_result(&["show-ref"]), before);
@@ -1379,7 +1404,7 @@ fn explicit_squash_prune_still_checks_operation_state_and_index() {
         age(&admin);
         let out = r.run(&["-d", "5", "--execute", ALLOW_SQUASH]);
         assert!(
-            !out.status.success(),
+            out.status.success(),
             "{case}: {}",
             String::from_utf8_lossy(&out.stderr)
         );
@@ -1439,7 +1464,7 @@ fn individual_prune_reviews_merge_index_and_removes_only_confirmed_registration(
         r.stale("other", false);
         let before = r.git_result(&["show-ref"]);
         let preview = r.run(&["-d", "3", "--dry-run"]);
-        assert!(!preview.status.success());
+        assert!(preview.status.success());
         let preview = String::from_utf8_lossy(&preview.stderr);
         assert!(
             preview.contains("merge operation present")
@@ -1517,4 +1542,67 @@ fn individual_prune_keeps_live_locked_recent_and_unverifiable_registrations() {
     for name in ["live", "locked", "recent", "unverifiable"] {
         assert!(r.exists(name));
     }
+}
+
+#[test]
+fn combined_cleanup_requires_explicit_history_loss_permission() {
+    let r = Repo::new();
+    let (tip, _) = r.squash_stale("squash", false);
+    let refs = r.git_result(&["show-ref"]);
+    let output = cli(&r, &["wt", "-d", "3", "--execute"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(r.exists("squash"));
+    let output = cli(&r, &["wt", "-d", "3", "--execute", ALLOW_SQUASH]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!r.exists("squash"));
+    assert!(String::from_utf8_lossy(&output.stdout).contains(&tip));
+    assert_eq!(r.git_result(&["show-ref"]), refs);
+}
+
+#[test]
+fn mismatched_common_directory_blocks_registration_cleanup() {
+    let repo = Repo::new();
+    let donor = Repo::new();
+    repo.stale("safe", false);
+    repo.stale("mismatch", false);
+    let admin = repo.0.join(".git/worktrees/mismatch");
+    fs::write(
+        admin.join("commondir"),
+        format!("{}\n", donor.0.join(".git").display()),
+    )
+    .unwrap();
+    age(&admin);
+    let output = repo.run(&["-d", "3", "--execute"]);
+    assert!(!output.status.success());
+    assert!(repo.exists("safe") && repo.exists("mismatch"));
+}
+
+#[test]
+fn registration_only_json_uses_same_report_and_never_deletes_in_preview() {
+    let repo = Repo::new();
+    repo.stale("safe", false);
+    repo.stale("unique", true);
+    let output = repo.run(&["-d", "3", "--dry-run", "--format", "json"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report = String::from_utf8(output.stdout).unwrap();
+    assert!(report.starts_with('{') && report.trim_end().ends_with('}'));
+    assert!(
+        report.contains("\"command\":\"wt prune\"") && report.contains("\"kind\":\"registration\"")
+    );
+    assert!(
+        report.contains("\"outcome\":\"candidate\"") && report.contains("\"outcome\":\"skipped\"")
+    );
+    assert!(repo.exists("safe") && repo.exists("unique"));
 }

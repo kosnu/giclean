@@ -6,6 +6,13 @@ use crate::decision::{Decision, Outcome, ReasonCode, RunReport, Target};
 
 fn reason_text(reason: ReasonCode) -> &'static str {
     match reason {
+        ReasonCode::StaleRegistration => "stale registration; recorded history is retained by refs",
+        ReasonCode::RegistrationRetained => {
+            "registration retained; age or safety proof not satisfied"
+        }
+        ReasonCode::RegistrationSquashIncluded => {
+            "stale registration with explicit squash history-loss permission"
+        }
         ReasonCode::Merged => "tip is an ancestor of the latest default branch",
         ReasonCode::SquashIncluded => {
             "all changed paths match at one point in default-branch history"
@@ -57,6 +64,10 @@ fn write_decision(decision: &Decision, out: &mut impl Write) -> io::Result<()> {
     let target = match &decision.target {
         Target::Branch { name, .. } => format!("branch {name:?}"),
         Target::Worktree { path, .. } => format!("worktree {:?}", path.display().to_string()),
+        Target::Registration { name, path, .. } => format!(
+            "registration {name:?} (directory {:?} remains)",
+            path.as_os_str()
+        ),
     };
     let state = if decision.is_deletable() {
         "eligible"
@@ -72,9 +83,14 @@ fn write_decision(decision: &Decision, out: &mut impl Write) -> io::Result<()> {
         writeln!(out, "  detail: {detail:?}")?;
     }
     let evidence = &decision.evidence;
+    let activity_label = if matches!(decision.target, Target::Registration { .. }) {
+        "latest registration metadata activity"
+    } else {
+        "latest local activity"
+    };
     for (label, time) in [
         ("verified PR merge", evidence.merged_at),
-        ("latest local activity", evidence.latest_activity),
+        (activity_label, evidence.latest_activity),
         ("eligible at or before", evidence.cutoff),
     ] {
         if let Some(time) = time {

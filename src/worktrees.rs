@@ -14,9 +14,9 @@ pub(crate) use review::review_retained;
 use crate::decision::{Decision, Outcome, ReasonCode, RunReport, Target, record_outcome};
 use crate::{Action, git, git_command_text, git_text, progress::Progress, valid_oid};
 
-pub const HELP: &str = "giclean wt — Delete inactive merged worktrees
+pub const HELP: &str = "giclean wt — Clean worktrees and stale registrations
 
-Usage: giclean wt (-d <days> | -h <hours>) [--dry-run] [--explain] [--include-detached] [--format text|json]
+Usage: giclean wt (-d <days> | -h <hours>) [--dry-run | --execute] [--existing-only] [--explain] [--include-detached] [--format text|json]
                   [--allow-ignored <path>]... [--no-ignored-policy]
 
 Subcommands:
@@ -29,18 +29,23 @@ Options:
   --format text|json  Select output format (default: text)
   --interactive       Select individual candidates in a terminal
   --review-retained PATH  Inspect one worktree; explicitly override unknown agent usage
-  --dry-run           Show deletion candidates only
+  --dry-run           Preview existing worktrees and stale registrations
+  --execute           Explicitly clean both scopes
+  --existing-only     Restrict preview/execution to existing worktrees
+  --allow-squash-history-loss  Explicitly permit verified squash history loss for stale registrations
   --allow-ignored <path>
                       Permit this regenerable ignored path (repeatable)
   --no-ignored-policy  Skip the default user ignored policy file
   --explain           Explain decisions, including kept worktrees
   --include-detached  Check detached HEADs using verified PR merge evidence
+  --no-include-detached  Override configured detached inclusion
   --help              Show help (-h means hours for wt)
 
 Requires a GitHub origin and authenticated GitHub CLI (gh).
 Uses PR merge time, verifies inclusion with Git, and keeps branches.
 Protects main/current/locked worktrees and worktrees with local files or changes.
-Deletes without confirmation unless --interactive or --review-retained is used.
+Without an explicit mode, legacy invocations clean existing worktrees only.
+Use --execute for combined cleanup. Interactive and individual review remain existing-only.
 Reads ignored rules from the standard giclean config.toml if present.
 Use --dry-run --explain to preview with reasons.
 Does not fetch automatically.
@@ -53,21 +58,35 @@ pub fn parse_args(args: &[OsString], config_policy: IgnoredPolicy) -> Result<Act
     let mut age = None;
     let mut allow_ignored = Vec::new();
     let mut ignored_policy = None;
-    let mut dry_run = false;
+    let mut mode = None;
+    let mut existing_only = false;
+    let mut allow_squash = false;
     let mut explain = false;
-    let mut include_detached = false;
+    let mut include_detached = None;
     let mut args = args.iter();
     while let Some(option) = args.next() {
-        if option == "--dry-run" && !dry_run {
-            dry_run = true;
+        if option == "--dry-run" || option == "--execute" {
+            if mode.replace(option == "--dry-run").is_some() {
+                return Err("specify exactly one of --dry-run or --execute".into());
+            }
+            continue;
+        }
+        if option == "--existing-only" && !existing_only {
+            existing_only = true;
+            continue;
+        }
+        if option == "--allow-squash-history-loss" && !allow_squash {
+            allow_squash = true;
             continue;
         }
         if option == "--explain" && !explain {
             explain = true;
             continue;
         }
-        if option == "--include-detached" && !include_detached {
-            include_detached = true;
+        if (option == "--include-detached" || option == "--no-include-detached")
+            && include_detached.is_none()
+        {
+            include_detached = Some(option == "--include-detached");
             continue;
         }
         if option == "--allow-ignored" {
@@ -103,12 +122,18 @@ pub fn parse_args(args: &[OsString], config_policy: IgnoredPolicy) -> Result<Act
     let age = age.ok_or("specify --days or --hours")?;
     let mut ignored_policy = ignored_policy.unwrap_or(config_policy);
     ignored_policy.add_regenerable(allow_ignored);
+    let combined = mode.is_some() && !existing_only;
+    if allow_squash && !combined {
+        return Err("--allow-squash-history-loss requires combined --dry-run or --execute".into());
+    }
     Ok(Action::Worktrees {
         age,
+        combined,
+        allow_squash,
         ignored_policy,
-        dry_run,
+        dry_run: mode.unwrap_or(false),
         explain,
-        include_detached,
+        include_detached: include_detached.unwrap_or(false),
     })
 }
 
@@ -702,6 +727,112 @@ pub fn clean(
         out,
         report,
     );
+    report.finish(&result);
+    result
+}
+
+/// Explicit combined cleanup. The two existing safety engines retain their
+/// distinct age clocks and deletion boundaries. Verify both scopes before
+/// mutating either, isolate the stale registrations first, and then recheck
+/// only the live worktrees selected during the initial inspection.
+pub fn clean_all(
+    age: Duration,
+    dry_run: bool,
+    include_detached: bool,
+    ignored_policy: &IgnoredPolicy,
+    allow_squash: bool,
+    out: &mut impl Write,
+    report: &mut RunReport,
+) -> Result<ExitCode, String> {
+    let result = (|| {
+        // Combined execution is a new opt-in; do not let ambient Git variables
+        // point the two safety engines at different repositories or indexes.
+        if !dry_run || allow_squash {
+            crate::review::require_repository_environment()?;
+        }
+        let status = if dry_run {
+            execute(
+                age,
+                true,
+                include_detached,
+                ignored_policy,
+                None,
+                out,
+                report,
+            )?
+        } else {
+            execute(
+                age,
+                true,
+                include_detached,
+                ignored_policy,
+                None,
+                &mut std::io::sink(),
+                report,
+            )?
+        };
+        if status != ExitCode::SUCCESS {
+            return Ok(status);
+        }
+        let selected: Vec<_> = report
+            .results
+            .iter()
+            .filter(|r| r.outcome == Outcome::Candidate)
+            .map(|r| r.target.clone())
+            .collect();
+        // Only a preview reports a candidate outcome. On execution, none of
+        // the initial directory candidates has been removed yet.
+        if !dry_run {
+            for result in &mut report.results {
+                if result.outcome == Outcome::Candidate {
+                    result.outcome = Outcome::NotAttempted;
+                }
+            }
+        }
+        let plan = if crate::worktree_prune::has_prunable()? {
+            Some(crate::worktree_prune::Plan::prepare(
+                age,
+                !dry_run,
+                allow_squash,
+                true,
+            )?)
+        } else {
+            None
+        };
+        if let Some(plan) = &plan {
+            plan.record(report, dry_run);
+            plan.write(out, !dry_run, report.explain_details, false)?;
+            if dry_run {
+                writeln!(out, "Use wt --execute to apply both cleanup scopes.")
+                    .map_err(|e| e.to_string())?;
+            }
+            if !dry_run {
+                let mut confirmed = std::collections::BTreeSet::new();
+                let result = plan.execute(out, &mut confirmed, false);
+                plan.record_execution(&confirmed, &result, report);
+                result?;
+            }
+        }
+        if dry_run || selected.is_empty() {
+            return Ok(ExitCode::SUCCESS);
+        }
+        // The candidate scan is intentionally repeated. A newly eligible
+        // worktree, or a target whose identity changed, is NOT authorized by
+        // the initial plan even though the user requested combined cleanup.
+        let result = execute(
+            age,
+            false,
+            include_detached,
+            ignored_policy,
+            Some(&selected),
+            out,
+            report,
+        );
+        if let Some(plan) = &plan {
+            plan.remove_stale_worktree_rows(report);
+        }
+        result
+    })();
     report.finish(&result);
     result
 }

@@ -118,6 +118,14 @@ fn target(out: &mut impl Write, target: &Target) -> io::Result<()> {
             write!(out, ",\"oid\":")?;
             string(out, oid)?;
         }
+        Target::Registration { name, path, oid } => {
+            write!(out, "{{\"kind\":\"registration\",\"name\":")?;
+            string(out, name)?;
+            write!(out, ",\"path\":")?;
+            string(out, &path.to_string_lossy())?;
+            write!(out, ",\"oid\":")?;
+            string(out, oid)?;
+        }
     }
     write!(out, "}}")
 }

@@ -119,7 +119,9 @@ fn parse(args: &[OsString]) -> Result<Options, String> {
                     _ => return Err("batch supports --format text or --format json for wt".into()),
                 }
             }
-            Some("--include-detached") if cleanup[0] == "wt" => cleanup.push(arg.clone()),
+            Some("--include-detached" | "--no-include-detached") if cleanup[0] == "wt" => {
+                cleanup.push(arg.clone())
+            }
             Some("--explain") => cleanup.push(arg.clone()),
             Some("--days" | "--hours" | "-d" | "-h") if cleanup[0] == "wt" => {
                 cleanup.push(arg.clone());
@@ -134,6 +136,10 @@ fn parse(args: &[OsString]) -> Result<Options, String> {
             }
             _ => roots.push(PathBuf::from(arg)),
         }
+    }
+    // Existing batch invocations must not silently gain registration cleanup.
+    if cleanup[0] == "wt" {
+        cleanup.push("--existing-only".into());
     }
     if mode.ok_or("specify --dry-run to preview or --execute to delete")? {
         cleanup.push("--dry-run".into());

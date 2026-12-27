@@ -42,9 +42,9 @@ giclean --version
 ```sh
 giclean br --dry-run  # 削除候補を確認
 giclean br            # 確認なしで削除
-giclean wt -d 3 --dry-run  # マージ後3日以上アクティビティのない worktree を確認
-giclean wt -d 3            # 対象の worktree を削除
-giclean wt -h 12           # 待機時間を12時間に指定
+giclean wt -d 3 --dry-run  # worktree と消失登録をまとめて確認
+giclean wt -d 3 --execute  # 安全確認できた worktree と消失登録を整理
+giclean wt prune -d 3 --execute  # 消失登録だけ整理
 giclean --help
 ```
 
@@ -53,9 +53,9 @@ giclean --help
 `main` / `master` / `production`、既定ブランチ、使用中のブランチは保持します。
 自動 fetch は行いません。最新コミットが未取得の場合は `git fetch origin` 後に再実行してください。
 
-`wt` は、GitHub の PR マージ日時と worktree の最終更新日時のうち、新しい方から指定時間が経過した linked worktree を削除します。マージ後にファイルの更新や Git 操作があれば、その時点から数え直します。通常のマージ・squash・fast-forward に対応し、取り込み済みかどうかも Git で検査します。
+`wt` の実体のある worktree の整理は、GitHub の PR マージ日時と worktree の最終更新日時のうち、新しい方から指定時間が経過した linked worktree を削除します。マージ後にファイルの更新や Git 操作があれば、その時点から数え直します。通常のマージ・squash・fast-forward に対応し、取り込み済みかどうかも Git で検査します。
 
-`wt` には、github.com の `origin` と認証済みの [GitHub CLI (`gh`)](https://cli.github.com/) が必要です。マージ日時が不明なもの、現在の worktree、主 worktree、ロック済み、未コミット変更・未追跡ファイル・ignored ファイルがあるものは保持します。ユーザー管理の `~/.config/giclean/config.toml` の `[ignored]`で再生成可能なパスや主 worktree と同一内容のファイルだけを許可できます。ブランチ自体は削除しません。読み取りだけの利用はアクティビティとして検出できません。詳しい判定条件は [wt の仕様](docs/commands/wt.md)を参照してください。
+実体のある worktree の整理には、github.com の `origin` と認証済みの [GitHub CLI (`gh`)](https://cli.github.com/) が必要です。マージ日時が不明なもの、現在の worktree、主 worktree、ロック済み、未コミット変更・未追跡ファイル・ignored ファイルがあるものは保持します。ユーザー管理の `~/.config/giclean/config.toml` の `[ignored]`で再生成可能なパスや主 worktree と同一内容のファイルだけを許可できます。ブランチ自体は削除しません。消失登録は登録情報の最終更新から待機時間を数え、Git の登録メタデータのみを削除します。既存のモード無指定の `wt` は従来どおり実体のある worktree のみを整理し、統合実行は `--execute` を明示します。読み取りだけの利用はアクティビティとして検出できません。詳しい判定条件は [wt の仕様](docs/commands/wt.md)を参照してください。
 
 ## ドキュメント
 
