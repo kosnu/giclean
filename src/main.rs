@@ -51,7 +51,7 @@ Run giclean <command> --help for command usage.
 
 const BRANCHES_HELP: &str = "giclean br — Delete merged local branches
 
-Usage: giclean br [--dry-run] [--explain] [--format text|json]
+Usage: giclean br (--dry-run | --execute | --interactive | --review-retained NAME) [--explain] [--format text|json]
 
 Delete local branches merged into origin's latest default branch.
 Includes squash changes when all changed paths match in content and permissions
@@ -63,10 +63,11 @@ Options:
   --interactive  Select individual candidates in a terminal
   --review-retained NAME  Inspect and explicitly discard one local branch
   --dry-run   Show deletion candidates only
+  --execute   Explicitly authorize cleanup without confirmation
   --explain   Explain decisions, including kept branches
   -h, --help  Show help
 
-Deletes without confirmation unless --interactive or --review-retained is used.
+Specify --dry-run or --execute for automatic cleanup. Interactive and individual review require confirmation.
 Use --dry-run --explain to preview with reasons.
 Does not fetch automatically. GitHub CLI is not required.
 ";
@@ -172,7 +173,7 @@ fn run(args: Vec<OsString>, report: &mut RunReport, policy: worktrees::IgnoredPo
     if let Some(status) = batch::hook(&args, &policy) {
         return status;
     }
-    let (action, format) = match parse_options(args.into_iter(), policy) {
+    let (action, format) = match parse_options(args.into_iter(), policy, Invocation::Automatic) {
         Ok(action) => action,
         Err(error) => {
             eprintln!("giclean: {error}\nUsage: giclean <command> [options]");
@@ -276,16 +277,50 @@ enum OutputFormat {
     Json,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Invocation {
+    Automatic,
+    Interactive,
+    Review,
+}
+
+fn set_cleanup_mode(mode: &mut Option<bool>, dry_run: bool) -> Result<(), String> {
+    if mode.replace(dry_run).is_some() {
+        return Err("specify exactly one of --dry-run or --execute".into());
+    }
+    Ok(())
+}
+
+fn resolve_cleanup_mode(mode: Option<bool>, invocation: Invocation) -> Result<bool, String> {
+    match (invocation, mode) {
+        (Invocation::Automatic, Some(dry_run)) => Ok(dry_run),
+        (Invocation::Automatic, None) => {
+            Err("specify --dry-run to preview or --execute to delete".into())
+        }
+        (Invocation::Interactive, None) | (Invocation::Review, None) => Ok(false),
+        (Invocation::Review, Some(true)) => Ok(true),
+        (Invocation::Interactive, Some(_)) => {
+            Err("--interactive cannot be combined with --dry-run or --execute".into())
+        }
+        (Invocation::Review, Some(false)) => Err(
+            "--review-retained cannot be combined with --execute; confirmation is individual"
+                .into(),
+        ),
+    }
+}
+
 fn parse_options(
     args: impl Iterator<Item = OsString>,
     policy: worktrees::IgnoredPolicy,
+    invocation: Invocation,
 ) -> Result<(Action, OutputFormat), String> {
     let args: Vec<_> = args.collect();
     if !args
         .first()
         .is_some_and(|arg| arg == "br" || arg == "wt" || arg == "repos")
     {
-        return parse_args(args.into_iter(), policy).map(|action| (action, OutputFormat::Text));
+        return parse_args(args.into_iter(), policy, invocation)
+            .map(|action| (action, OutputFormat::Text));
     }
     let mut filtered = Vec::with_capacity(args.len());
     let mut format = None;
@@ -328,7 +363,7 @@ fn parse_options(
             }
         }
     }
-    let action = parse_args(filtered.into_iter(), policy)?;
+    let action = parse_args(filtered.into_iter(), policy, invocation)?;
     let format = format.unwrap_or(OutputFormat::Text);
     if format == OutputFormat::Json
         && !matches!(
@@ -366,6 +401,7 @@ fn json_result(
 fn parse_args(
     args: impl Iterator<Item = OsString>,
     policy: worktrees::IgnoredPolicy,
+    invocation: Invocation,
 ) -> Result<Action, String> {
     let args: Vec<_> = args.collect();
     match args.as_slice() {
@@ -376,18 +412,21 @@ fn parse_args(
             Ok(Action::BranchesHelp)
         }
         [command, options @ ..] if command == "br" => {
-            let mut dry_run = false;
+            let mut mode = None;
             let mut explain = false;
             for option in options {
-                if option == "--dry-run" && !dry_run {
-                    dry_run = true;
+                if option == "--dry-run" || option == "--execute" {
+                    set_cleanup_mode(&mut mode, option == "--dry-run")?;
                 } else if option == "--explain" && !explain {
                     explain = true;
                 } else {
-                    return Err("use br [--dry-run] [--explain]".into());
+                    return Err("use br (--dry-run | --execute) [--explain]".into());
                 }
             }
-            Ok(Action::Branches { dry_run, explain })
+            Ok(Action::Branches {
+                dry_run: resolve_cleanup_mode(mode, invocation)?,
+                explain,
+            })
         }
         [command, option] if command == "repos" && (option == "--help" || option == "-h") => {
             Ok(Action::RepositoriesHelp)
@@ -395,7 +434,9 @@ fn parse_args(
         [command, options @ ..] if command == "repos" => {
             discovery::parse(options).map(Action::Repositories)
         }
-        [command, options @ ..] if command == "wt" => worktrees::parse_args(options, policy),
+        [command, options @ ..] if command == "wt" => {
+            worktrees::parse_args(options, policy, invocation)
+        }
         _ => Err(format!(
             "invalid arguments: {}",
             args.iter()

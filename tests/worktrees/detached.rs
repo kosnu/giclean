@@ -34,9 +34,12 @@ fn detached_opt_in_requires_exact_merge_proof_and_preserves_refs() {
             }
             let refs = repo.git(&["show-ref"]);
             assert!(
-                checked(repo.wt_cli().args(["wt", "-d", "3"]))
-                    .stdout
-                    .is_empty()
+                checked(
+                    repo.wt_cli()
+                        .args(["wt", "--execute", "--existing-only", "-d", "3"])
+                )
+                .stdout
+                .is_empty()
             );
             let preview =
                 checked(
@@ -50,11 +53,25 @@ fn detached_opt_in_requires_exact_merge_proof_and_preserves_refs() {
             assert!(tree.exists());
             // The caller's chosen cutoff, not a fixed five-day threshold.
             assert!(
-                checked(repo.wt_cli().args(["wt", "-d", "11", "--include-detached"]))
-                    .stdout
-                    .is_empty()
+                checked(repo.wt_cli().args([
+                    "wt",
+                    "--execute",
+                    "--existing-only",
+                    "-d",
+                    "11",
+                    "--include-detached"
+                ]))
+                .stdout
+                .is_empty()
             );
-            checked(repo.wt_cli().args(["wt", "-h", "12", "--include-detached"]));
+            checked(repo.wt_cli().args([
+                "wt",
+                "--execute",
+                "--existing-only",
+                "-h",
+                "12",
+                "--include-detached",
+            ]));
             assert!(!tree.exists());
             assert_eq!(repo.git(&["show-ref"]), refs);
             assert!(repo.work.exists());
@@ -158,7 +175,14 @@ fn detached_opt_in_keeps_uncertain_and_protected_worktrees() {
         if protection == "codex" {
             command.env("CODEX_HOME", repo.root.join("codex-home"));
         }
-        let output = checked(command.args(["wt", "-d", "3", "--include-detached"]));
+        let output = checked(command.args([
+            "wt",
+            "--execute",
+            "--existing-only",
+            "-d",
+            "3",
+            "--include-detached",
+        ]));
         assert!(
             output.stdout.is_empty(),
             "{protection}: {}",
@@ -183,7 +207,14 @@ fn detached_rechecks_a_lock_added_during_merge_lookup() {
         ),
     )
     .unwrap();
-    let output = checked(repo.wt_cli().args(["wt", "-d", "3", "--include-detached"]));
+    let output = checked(repo.wt_cli().args([
+        "wt",
+        "--execute",
+        "--existing-only",
+        "-d",
+        "3",
+        "--include-detached",
+    ]));
     assert!(output.stdout.is_empty());
     assert!(tree.exists());
 }
@@ -214,12 +245,17 @@ fn detached_and_allowed_generated_paths_require_both_opt_ins() {
     fs::write(tree.join("cache/output"), "regenerable").unwrap();
     repo.age_tree(&tree);
     for option in [vec!["--include-detached"], vec!["--allow-ignored", "cache"]] {
-        let output = checked(repo.wt_cli().args(["wt", "-d", "3"]).args(option));
+        let output = checked(
+            repo.wt_cli()
+                .args(["wt", "--execute", "--existing-only", "-d", "3"])
+                .args(option),
+        );
         assert!(!text(&output.stdout).contains("deleted"));
         assert!(tree.exists());
     }
     let args = [
         "wt",
+        "--existing-only",
         "-d",
         "3",
         "--include-detached",
@@ -232,7 +268,7 @@ fn detached_and_allowed_generated_paths_require_both_opt_ins() {
     assert!(tree.exists());
     repo.git_wrapper("for arg do if [ \"$arg\" = --force ]; then exit 99; fi; done");
     let mut execute = repo.wt_cli();
-    execute.args(args);
+    execute.args(args).arg("--execute");
     assert!(text(&checked(&mut execute).stdout).contains(": deleted"));
     assert!(!tree.exists());
     assert!(repo.exists("topic"));
@@ -267,6 +303,8 @@ fn detached_with_allowed_generated_paths_still_retains_unsafe_trees() {
         }
         let output = checked(command.args([
             "wt",
+            "--execute",
+            "--existing-only",
             "-h",
             "1",
             "--include-detached",

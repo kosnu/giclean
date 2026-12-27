@@ -75,7 +75,7 @@ fn git(args: &[&str]) -> Result<String, String> {
 
 fn run(args: &[OsString]) -> Result<(), String> {
     let mut age = None;
-    let mut execute = None;
+    let mut mode = None;
     let mut selection_mode = None;
     let mut explain = false;
     let mut format = None;
@@ -105,8 +105,8 @@ fn run(args: &[OsString]) -> Result<(), String> {
                 );
             }
             Some("--allow-squash-history-loss") if !allow_squash => allow_squash = true,
-            Some("--dry-run" | "--execute") if execute.is_none() => {
-                execute = Some(arg == "--execute")
+            Some("--dry-run" | "--execute") => {
+                crate::set_cleanup_mode(&mut mode, arg == "--dry-run")?;
             }
             Some("-d" | "--days" | "-h" | "--hours") if age.is_none() => {
                 let unit = if arg == "-d" || arg == "--days" {
@@ -123,7 +123,7 @@ fn run(args: &[OsString]) -> Result<(), String> {
         }
     }
     let age = age.ok_or(HELP)?;
-    let execute = execute.ok_or(HELP)?;
+    let execute = !crate::resolve_cleanup_mode(mode, crate::Invocation::Automatic)?;
     if let Some(name) = review_name {
         if format == Some(crate::OutputFormat::Json) {
             return Err("individual review requires text output".into());

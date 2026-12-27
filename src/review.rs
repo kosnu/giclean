@@ -45,7 +45,8 @@ pub fn hook(
     }
     let name = name?;
     let result = (|| {
-        let (action, format) = crate::parse_options(rest.into_iter(), policy.clone())?;
+        let (action, format) =
+            crate::parse_options(rest.into_iter(), policy.clone(), crate::Invocation::Review)?;
         if format != OutputFormat::Text {
             return Err("--review-retained requires text output".into());
         }

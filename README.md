@@ -41,7 +41,7 @@ giclean --version
 
 ```sh
 giclean br --dry-run  # 削除候補を確認
-giclean br            # 確認なしで削除
+giclean br --execute  # 確認なしで削除
 giclean wt -d 3 --dry-run  # worktree と消失登録をまとめて確認
 giclean wt -d 3 --execute  # 安全確認できた worktree と消失登録を整理
 giclean wt prune -d 3 --execute  # 消失登録だけ整理
@@ -55,7 +55,19 @@ giclean --help
 
 `wt` の実体のある worktree の整理は、GitHub の PR マージ日時と worktree の最終更新日時のうち、新しい方から指定時間が経過した linked worktree を削除します。マージ後にファイルの更新や Git 操作があれば、その時点から数え直します。通常のマージ・squash・fast-forward に対応し、取り込み済みかどうかも Git で検査します。
 
-実体のある worktree の整理には、github.com の `origin` と認証済みの [GitHub CLI (`gh`)](https://cli.github.com/) が必要です。マージ日時が不明なもの、現在の worktree、主 worktree、ロック済み、未コミット変更・未追跡ファイル・ignored ファイルがあるものは保持します。ユーザー管理の `~/.config/giclean/config.toml` の `[ignored]`で再生成可能なパスや主 worktree と同一内容のファイルだけを許可できます。ブランチ自体は削除しません。消失登録は登録情報の最終更新から待機時間を数え、Git の登録メタデータのみを削除します。既存のモード無指定の `wt` は従来どおり実体のある worktree のみを整理し、統合実行は `--execute` を明示します。読み取りだけの利用はアクティビティとして検出できません。詳しい判定条件は [wt の仕様](docs/commands/wt.md)を参照してください。
+実体のある worktree の整理には、github.com の `origin` と認証済みの [GitHub CLI (`gh`)](https://cli.github.com/) が必要です。マージ日時が不明なもの、現在の worktree、主 worktree、ロック済み、未コミット変更・未追跡ファイル・ignored ファイルがあるものは保持します。ユーザー管理の `~/.config/giclean/config.toml` の `[ignored]`で再生成可能なパスや主 worktree と同一内容のファイルだけを許可できます。ブランチ自体は削除しません。消失登録は登録情報の最終更新から待機時間を数え、Git の登録メタデータのみを削除します。非対話の整理コマンドでは `--dry-run` または `--execute` が必須です。単体・batch の `wt` は既定で実体と消失登録の両方を扱い、`--existing-only` で実体のみに限定できます。読み取りだけの利用はアクティビティとして検出できません。詳しい判定条件は [wt の仕様](docs/commands/wt.md)を参照してください。
+
+## 旧バージョンからの移行（破壊的変更）
+
+| 以前の呼び出し | 同じ動作を維持する呼び出し |
+| --- | --- |
+| `giclean br` | `giclean br --execute` |
+| `giclean wt -d 3` | `giclean wt -d 3 --existing-only --execute` |
+| `giclean batch wt -d 3 --execute ~/dev` | `giclean batch wt -d 3 --existing-only --execute ~/dev` |
+| `giclean batch wt -d 3 --include-registrations --execute ~/dev` | `giclean batch wt -d 3 --execute ~/dev` |
+
+batch のプレビューも同様に、旧来の範囲だけを見る場合は `--existing-only` を追加してください。
+旧 `--include-registrations` は廃止されました。既存の alias / スクリプトは上記のように更新し、削除実行前に同じ対象範囲の `--dry-run` で確認してください。設定から実行モードは指定できません。
 
 ## ドキュメント
 
@@ -91,7 +103,7 @@ bareリポジトリは `bare:` として表示し、その内部は探索しま�
 `repos --format json` で機械可読の探索結果を取得できます。
 ## 複数リポジトリの一括処理
 
-`giclean batch br --dry-run ~/dev` で複数リポジトリをまとめて確認し、`--dry-run` を `--execute` に替えて実行します。`batch wt --days 3 --dry-run ~/dev` も利用できます。`batch wt --include-registrations --use-ignored-policy` は消失登録も整理し、設定の ignored 許可を適用します（実行モードは明示）。`batch br` / `batch wt` とも `--format json` に対応します。探索深度・除外・エラー分離などの仕様は [一括クリーンアップ](docs/commands/batch.md) を参照してください。
+`giclean batch br --dry-run ~/dev` で複数リポジトリをまとめて確認し、`--dry-run` を `--execute` に替えて実行します。`batch wt --days 3 --dry-run ~/dev` も利用できます。`batch wt` は通常の `wt` と同じく消失登録も整理します。`--existing-only` で実体のみに限定でき、`--use-ignored-policy` で設定の ignored 許可を明示的に適用します。`batch br` / `batch wt` とも `--format json` に対応します。探索深度・除外・エラー分離などの仕様は [一括クリーンアップ](docs/commands/batch.md) を参照してください。
 
 実行履歴は opt-in です。[保存方針と復旧の限界](docs/audit-history.md)を参照してください。
 ## 設定ファイル

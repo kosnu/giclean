@@ -4,7 +4,7 @@
 
 ```sh
 giclean br --dry-run --format json
-giclean br --format json
+giclean br --execute --format json
 giclean wt -d 7 --dry-run --format json
 giclean wt prune -d 7 --dry-run --format json
 ```
@@ -81,7 +81,7 @@ OID は Git の object format に従います（長さを SHA-1 に固定しな�
 
 ## batch の JSON
 
-`giclean batch wt -d 3 --dry-run --format json` および `giclean batch br --dry-run --format json` は `schema_version: 1`、`command: "batch wt"` または `"batch br"`、`dry_run`、`success`、`repositories`、`summary` を持つ JSON object を1個出力します。`repositories[]` は `path`、`outcome` (`succeeded` / `failed` / `skipped`)、`report` を持ちます。`report` は上記の `wt` または `br` の JSON object または起動・再確認失敗やスキップ時の `null` です。`summary` は `succeeded`、`failed`、`skipped`、`discovery_errors` の件数です。各対象の理由は `report.decisions`、実行結果は `report.executions` を参照してください。`batch wt` は既定では実体ありのみですが、`--include-registrations` を付けると登録の判定も含みます。従来の型だけを処理するクライアントは `wt --existing-only --dry-run --format json` を指定できます。
+`giclean batch wt -d 3 --dry-run --format json` および `giclean batch br --dry-run --format json` は `schema_version: 1`、`command: "batch wt"` または `"batch br"`、`dry_run`、`success`、`repositories`、`summary` を持つ JSON object を1個出力します。`repositories[]` は `path`、`outcome` (`succeeded` / `failed` / `skipped`)、`report` を持ちます。`report` は上記の `wt` または `br` の JSON object または起動・再確認失敗やスキップ時の `null` です。`summary` は `succeeded`、`failed`、`skipped`、`discovery_errors` の件数です。各対象の理由は `report.decisions`、実行結果は `report.executions` を参照してください。`wt` と `batch wt` は既定で実体と登録の判定を含みます。実体の型だけを処理するクライアントは両方のコマンドで `--existing-only` を指定できます。
 
 ## repos の JSON
 

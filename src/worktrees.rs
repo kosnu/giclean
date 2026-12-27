@@ -16,7 +16,7 @@ use crate::{Action, git, git_command_text, git_text, progress::Progress, valid_o
 
 pub const HELP: &str = "giclean wt — Clean worktrees and stale registrations
 
-Usage: giclean wt (-d <days> | -h <hours>) [--dry-run | --execute] [--existing-only] [--explain] [--include-detached] [--format text|json]
+Usage: giclean wt (-d <days> | -h <hours>) (--dry-run | --execute | --interactive | --review-retained PATH) [--existing-only] [--explain] [--include-detached] [--format text|json]
                   [--allow-ignored <path>]... [--allow-ignored-if-same-as-main <path>]... [--no-ignored-policy]
 
 Subcommands:
@@ -46,14 +46,18 @@ Options:
 Requires a GitHub origin and authenticated GitHub CLI (gh).
 Uses PR merge time, verifies inclusion with Git, and keeps branches.
 Protects main/current/locked worktrees and worktrees with local files or changes.
-Without an explicit mode, legacy invocations clean existing worktrees only.
-Use --execute for combined cleanup. Interactive and individual review remain existing-only.
+Specify --dry-run or --execute for automatic cleanup. Both scopes are the default.
+Use --existing-only for live worktrees only. Interactive and individual review remain existing-only.
 Reads ignored rules from the standard giclean config.toml if present.
 Use --dry-run --explain to preview with reasons.
 Does not fetch automatically.
 ";
 
-pub fn parse_args(args: &[OsString], config_policy: IgnoredPolicy) -> Result<Action, String> {
+pub(crate) fn parse_args(
+    args: &[OsString],
+    config_policy: IgnoredPolicy,
+    invocation: crate::Invocation,
+) -> Result<Action, String> {
     if args == ["--help"] {
         return Ok(Action::WorktreesHelp);
     }
@@ -69,9 +73,7 @@ pub fn parse_args(args: &[OsString], config_policy: IgnoredPolicy) -> Result<Act
     let mut args = args.iter();
     while let Some(option) = args.next() {
         if option == "--dry-run" || option == "--execute" {
-            if mode.replace(option == "--dry-run").is_some() {
-                return Err("specify exactly one of --dry-run or --execute".into());
-            }
+            crate::set_cleanup_mode(&mut mode, option == "--dry-run")?;
             continue;
         }
         if option == "--existing-only" && !existing_only {
@@ -117,7 +119,7 @@ pub fn parse_args(args: &[OsString], config_policy: IgnoredPolicy) -> Result<Act
                 Some("-d" | "--days") => 86400,
                 Some("-h" | "--hours") => 3600,
                 _ => return Err(
-                    "use wt (-d <days> | -h <hours>) [--dry-run] [--explain] [--include-detached]"
+                    "use wt (-d <days> | -h <hours>) (--dry-run | --execute) [--explain] [--include-detached]"
                         .into(),
                 ),
             };
@@ -130,7 +132,8 @@ pub fn parse_args(args: &[OsString], config_policy: IgnoredPolicy) -> Result<Act
     let mut ignored_policy = ignored_policy.unwrap_or(config_policy);
     ignored_policy.add_regenerable(allow_ignored);
     ignored_policy.add_same_as_main(allow_same_as_main);
-    let combined = mode.is_some() && !existing_only;
+    let dry_run = crate::resolve_cleanup_mode(mode, invocation)?;
+    let combined = invocation == crate::Invocation::Automatic && !existing_only;
     if allow_squash && !combined {
         return Err("--allow-squash-history-loss requires combined --dry-run or --execute".into());
     }
@@ -139,7 +142,7 @@ pub fn parse_args(args: &[OsString], config_policy: IgnoredPolicy) -> Result<Act
         combined,
         allow_squash,
         ignored_policy,
-        dry_run: mode.unwrap_or(false),
+        dry_run,
         explain,
         include_detached: include_detached.unwrap_or(false),
     })

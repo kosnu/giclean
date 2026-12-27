@@ -195,7 +195,11 @@ fn wt_deletes_aged_merge_squash_and_fast_forward_worktrees_but_keeps_branches() 
         );
         assert!(tree.exists());
         assert_eq!(repo.git(&["show-ref"]), before);
-        let output = checked(repo.wt_cli().args(["wt", "-h", "12"]));
+        let output =
+            checked(
+                repo.wt_cli()
+                    .args(["wt", "--execute", "--existing-only", "-h", "12"]),
+            );
         assert_eq!(
             text(&output.stdout),
             format!("{}: deleted", tree.display()),
@@ -218,15 +222,21 @@ fn wt_uses_pr_merge_time_instead_of_old_commit_time() {
     let (tip, merged, tree) = repo.topic("topic", Some("ff"));
     // A fast-forward can merge an old commit much later; the PR date governs.
     repo.pr(&tip, "topic", &merged, SystemTime::now());
-    let output = checked(repo.wt_cli().args(["wt", "--days", "3"]));
+    let output = checked(
+        repo.wt_cli()
+            .args(["wt", "--execute", "--existing-only", "--days", "3"]),
+    );
     assert!(output.stdout.is_empty());
     assert!(tree.exists());
     let hours_ago = SystemTime::now() - Duration::from_secs(18 * 3600);
     repo.pr(&tip, "topic", &merged, hours_ago);
     assert!(
-        checked(repo.wt_cli().args(["wt", "-d", "1"]))
-            .stdout
-            .is_empty()
+        checked(
+            repo.wt_cli()
+                .args(["wt", "--execute", "--existing-only", "-d", "1"])
+        )
+        .stdout
+        .is_empty()
     );
     assert!(
         !checked(repo.wt_cli().args(["wt", "--hours", "12", "--dry-run"]))
@@ -267,7 +277,11 @@ fn wt_later_activity_restarts_the_wait_even_when_worktree_is_clean() {
             ),
             _ => unreachable!(),
         }
-        let output = checked(repo.wt_cli().args(["wt", "-h", "12"]));
+        let output =
+            checked(
+                repo.wt_cli()
+                    .args(["wt", "--execute", "--existing-only", "-h", "12"]),
+            );
         assert!(
             output.stdout.is_empty(),
             "{activity}: {}",
@@ -317,7 +331,10 @@ fn wt_protects_all_local_changes_and_in_progress_operations_even_if_old() {
             _ => unreachable!(),
         }
         repo.age_tree(&tree);
-        let output = checked(repo.wt_cli().args(["wt", "-d", "3"]));
+        let output = checked(
+            repo.wt_cli()
+                .args(["wt", "--execute", "--existing-only", "-d", "3"]),
+        );
         assert!(output.stdout.is_empty(), "{change}");
         assert!(tree.exists(), "{change}");
     }
@@ -371,7 +388,10 @@ fn wt_preserves_worktrees_with_hidden_changes_without_modifying_index_flags() {
                 .unwrap()
                 .modified()
                 .unwrap();
-            for args in [&["wt", "-d", "3", "--dry-run"][..], &["wt", "-d", "3"][..]] {
+            for args in [
+                &["wt", "-d", "3", "--dry-run"][..],
+                &["wt", "--execute", "--existing-only", "-d", "3"][..],
+            ] {
                 let output = checked(repo.wt_cli().args(args));
                 assert!(output.stdout.is_empty(), "{flags:?}, changed={changed}");
                 assert_eq!(fs::read_to_string(tree.join("topic")).unwrap(), content);
@@ -428,10 +448,9 @@ fn wt_rechecks_index_flags_even_when_hidden_changes_and_index_are_old() {
                 "set -eu\ncase $(/bin/cat \"$TEST_GH_ROOT/gh-calls\") in *{other}*) {action};; esac\n",
             )).unwrap();
             let mut command = repo.wt_cli();
-            command.args(["wt", "-d", "3"]);
-            if dry_run {
-                command.arg("--dry-run");
-            }
+            command
+                .args(["wt", "--existing-only", "-d", "3"])
+                .arg(if dry_run { "--dry-run" } else { "--execute" });
             let output = checked(&mut command);
             assert!(
                 !text(&output.stdout).contains(tree.to_str().unwrap()),
@@ -475,7 +494,10 @@ fn wt_index_flag_query_errors_and_malformed_records_stop_deletion() {
             "echo 'test index query failure' >&2; exit 1".into()
         };
         repo.git_wrapper(&format!("case \"$*\" in *' ls-files '*) {action};; esac"));
-        for args in [&["wt", "-d", "3", "--dry-run"][..], &["wt", "-d", "3"][..]] {
+        for args in [
+            &["wt", "-d", "3", "--dry-run"][..],
+            &["wt", "--execute", "--existing-only", "-d", "3"][..],
+        ] {
             let output = repo.wt_cli().args(args).output().unwrap();
             assert_eq!(output.status.code(), Some(1), "{response:?}");
             assert!(output.stdout.is_empty());
@@ -506,7 +528,10 @@ fn wt_index_flag_inspection_handles_literal_filenames() {
             .stdout
             .is_empty()
     );
-    checked(repo.wt_cli().args(["wt", "-d", "3"]));
+    checked(
+        repo.wt_cli()
+            .args(["wt", "--execute", "--existing-only", "-d", "3"]),
+    );
     assert!(!tree.exists());
 }
 
@@ -517,20 +542,25 @@ fn wt_keeps_locked_current_detached_primary_and_protected_branch_worktrees() {
     repo.pr(&tip, "topic", &merged, old_time());
     repo.git(&["worktree", "lock", tree.to_str().unwrap()]);
     assert!(
-        checked(repo.wt_cli().args(["wt", "-d", "3"]))
-            .stdout
-            .is_empty()
+        checked(
+            repo.wt_cli()
+                .args(["wt", "--execute", "--existing-only", "-d", "3"])
+        )
+        .stdout
+        .is_empty()
     );
     repo.git(&["worktree", "unlock", tree.to_str().unwrap()]);
     repo.age_tree(&tree);
     fs::create_dir(tree.join("subdirectory")).unwrap();
     repo.age_tree(&tree);
     assert!(
-        checked(
-            repo.wt_cli()
-                .current_dir(tree.join("subdirectory"))
-                .args(["wt", "-h", "12"])
-        )
+        checked(repo.wt_cli().current_dir(tree.join("subdirectory")).args([
+            "wt",
+            "--execute",
+            "--existing-only",
+            "-h",
+            "12"
+        ]))
         .stdout
         .is_empty()
     );
@@ -549,7 +579,10 @@ fn wt_keeps_locked_current_detached_primary_and_protected_branch_worktrees() {
     );
     repo.age_tree(&repo.root.join("detached"));
     fs::write(repo.root.join("gh-fail"), "").unwrap();
-    let output = checked(repo.wt_cli().args(["wt", "-d", "3"]));
+    let output = checked(
+        repo.wt_cli()
+            .args(["wt", "--execute", "--existing-only", "-d", "3"]),
+    );
     assert!(output.stdout.is_empty());
     assert!(tree.exists());
     assert!(repo.work.exists());
@@ -641,7 +674,10 @@ fn wt_pr_metadata_alone_never_proves_inclusion() {
             "unreachable-merge" => repo.pr(&tip, "topic", &tip, old_time()),
             _ => unreachable!(),
         }
-        let output = checked(repo.wt_cli().args(["wt", "-d", "3"]));
+        let output = checked(
+            repo.wt_cli()
+                .args(["wt", "--execute", "--existing-only", "-d", "3"]),
+        );
         assert!(
             output.stdout.is_empty(),
             "{reason}: {}",
@@ -664,7 +700,11 @@ fn wt_query_failure_or_malformed_response_stops_before_any_deletion() {
         if response == "failure" {
             fs::write(repo.root.join("gh-fail"), "").unwrap();
         }
-        let output = repo.wt_cli().args(["wt", "-d", "3"]).output().unwrap();
+        let output = repo
+            .wt_cli()
+            .args(["wt", "--execute", "--existing-only", "-d", "3"])
+            .output()
+            .unwrap();
         assert_eq!(output.status.code(), Some(1));
         assert!(output.stdout.is_empty());
         assert!(tree.exists());
@@ -698,7 +738,11 @@ fn wt_rechecks_activity_head_locks_and_local_files_after_remote_queries() {
             format!("case $(/bin/cat \"$TEST_GH_ROOT/gh-calls\") in *{other}*) {action};; esac\n"),
         )
         .unwrap();
-        let output = checked(repo.wt_cli().args(["wt", "-h", "12"]));
+        let output =
+            checked(
+                repo.wt_cli()
+                    .args(["wt", "--execute", "--existing-only", "-h", "12"]),
+            );
         assert!(tree.exists(), "{change}: {}", text(&output.stdout));
         assert!(!text(&output.stdout).contains(&format!("{}: deleted", tree.display())));
     }
@@ -712,7 +756,11 @@ fn wt_reports_partial_removal_failure_and_continues() {
     let (other, other_merged, other_tree) = repo.topic("z", Some("merge"));
     repo.pr(&other, "z", &other_merged, old_time());
     repo.git_wrapper("case \"$*\" in *'worktree remove -- '*'tree a') echo 'test removal failure' >&2; exit 1;; esac");
-    let output = repo.wt_cli().args(["wt", "-d", "3"]).output().unwrap();
+    let output = repo
+        .wt_cli()
+        .args(["wt", "--execute", "--existing-only", "-d", "3"])
+        .output()
+        .unwrap();
     assert_eq!(output.status.code(), Some(1));
     assert!(text(&output.stdout).contains("test removal failure"));
     assert!(text(&output.stdout).contains(&format!("{}: deleted", other_tree.display())));
@@ -728,14 +776,20 @@ fn wt_help_and_invalid_arguments_do_not_require_git_or_gh() {
     assert!(text(&output.stdout).contains("-h means hours"));
     for args in [
         vec!["wt"],
-        vec!["wt", "-d"],
-        vec!["wt", "-h"],
-        vec!["wt", "-d", "0"],
-        vec!["wt", "-h", "-1"],
-        vec!["wt", "-h", "1.5"],
-        vec!["wt", "-h", "+1"],
-        vec!["wt", "-d", "18446744073709551615"],
-        vec!["wt", "-d", "1", "-h", "12"],
+        vec!["wt", "--execute", "--existing-only", "-d"],
+        vec!["wt", "--execute", "--existing-only", "-h"],
+        vec!["wt", "--execute", "--existing-only", "-d", "0"],
+        vec!["wt", "--execute", "--existing-only", "-h", "-1"],
+        vec!["wt", "--execute", "--existing-only", "-h", "1.5"],
+        vec!["wt", "--execute", "--existing-only", "-h", "+1"],
+        vec![
+            "wt",
+            "--execute",
+            "--existing-only",
+            "-d",
+            "18446744073709551615",
+        ],
+        vec!["wt", "--execute", "--existing-only", "-d", "1", "-h", "12"],
         vec!["wt", "-d", "1", "--dry-run", "--dry-run"],
         vec!["wt", "--help", "-h", "12"],
     ] {
@@ -749,15 +803,21 @@ fn wt_without_linked_worktrees_needs_no_origin_even_on_an_unborn_branch() {
     let repo = Repo::new();
     repo.git(&["remote", "remove", "origin"]);
     assert!(
-        checked(repo.cli().args(["wt", "-d", "3"]))
-            .stdout
-            .is_empty()
+        checked(
+            repo.cli()
+                .args(["wt", "--execute", "--existing-only", "-d", "3"])
+        )
+        .stdout
+        .is_empty()
     );
     repo.git(&["switch", "--orphan", "unborn"]);
     assert!(
-        checked(repo.cli().args(["wt", "-h", "12"]))
-            .stdout
-            .is_empty()
+        checked(
+            repo.cli()
+                .args(["wt", "--execute", "--existing-only", "-h", "12"])
+        )
+        .stdout
+        .is_empty()
     );
 }
 
@@ -772,9 +832,12 @@ fn wt_uses_the_latest_matching_pr_time_and_ignores_unrelated_newer_prs() {
     for data in [format!("{old}{recent}"), format!("{recent}{old}")] {
         fs::write(repo.root.join("pr").join(&tip), data).unwrap();
         assert!(
-            checked(repo.wt_cli().args(["wt", "-d", "3"]))
-                .stdout
-                .is_empty()
+            checked(
+                repo.wt_cli()
+                    .args(["wt", "--execute", "--existing-only", "-d", "3"])
+            )
+            .stdout
+            .is_empty()
         );
         assert!(tree.exists());
     }
@@ -812,7 +875,11 @@ fn wt_missing_latest_remote_commit_fails_without_fetch_or_deletion() {
     )
     .to_owned();
     repo.git(&[&bare, "update-ref", "refs/heads/main", &new]);
-    let output = repo.wt_cli().args(["wt", "-d", "3"]).output().unwrap();
+    let output = repo
+        .wt_cli()
+        .args(["wt", "--execute", "--existing-only", "-d", "3"])
+        .output()
+        .unwrap();
     assert_eq!(output.status.code(), Some(1));
     assert!(text(&output.stderr).contains("git fetch origin"));
     assert!(output.stdout.is_empty());
@@ -838,10 +905,9 @@ fn json_wt_escapes_paths_and_reports_preview_and_deletion() {
     repo.age_tree(&unusual);
     for dry_run in [true, false] {
         let mut command = repo.wt_cli();
-        command.args(["wt", "-d", "3", "--format", "json"]);
-        if dry_run {
-            command.arg("--dry-run");
-        }
+        command
+            .args(["wt", "--existing-only", "-d", "3", "--format", "json"])
+            .arg(if dry_run { "--dry-run" } else { "--execute" });
         let output = checked(&mut command);
         let document = json_support::parse(&output.stdout);
         assert_eq!(document.get("command").string(), "wt");
@@ -871,7 +937,15 @@ fn json_wt_partial_failure_and_query_error_preserve_valid_stdout() {
     repo.git_wrapper("case \"$*\" in *'worktree remove -- '*'tree a') echo 'test removal failure' >&2; exit 1;; esac");
     let output = repo
         .wt_cli()
-        .args(["wt", "-d", "3", "--format", "json"])
+        .args([
+            "wt",
+            "--execute",
+            "--existing-only",
+            "-d",
+            "3",
+            "--format",
+            "json",
+        ])
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
@@ -896,7 +970,15 @@ fn json_wt_partial_failure_and_query_error_preserve_valid_stdout() {
     fs::write(repo.root.join("gh-fail"), "").unwrap();
     let output = repo
         .wt_cli()
-        .args(["wt", "-d", "3", "--format", "json"])
+        .args([
+            "wt",
+            "--execute",
+            "--existing-only",
+            "-d",
+            "3",
+            "--format",
+            "json",
+        ])
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
@@ -1161,7 +1243,7 @@ fn combined_worktree_cleanup_reports_and_processes_both_scopes() {
 }
 
 #[test]
-fn legacy_worktree_and_registration_only_scopes_remain_distinct() {
+fn worktree_modes_are_explicit_and_registration_only_remains_distinct() {
     for registration_only in [false, true] {
         let repo = Repo::wt();
         let (tip, merged, live) = repo.topic("topic", Some("merge"));
@@ -1176,8 +1258,21 @@ fn legacy_worktree_and_registration_only_scopes_remain_distinct() {
         } else {
             let preview = checked(repo.wt_cli().args(["wt", "--existing-only", "--dry-run"]));
             assert!(!text(&preview.stdout).contains("registration"));
-            // Legacy wt using existing TOML is not permission to expand scope.
-            checked(repo.wt_cli().arg("wt"));
+            let before = repo.git(&["show-ref"]);
+            for args in [
+                &["wt"][..],
+                &["wt", "--execute", "--dry-run"][..],
+                &["wt", "--execute", "--execute"][..],
+                &["wt", "--allow-ignored", "--execute"][..],
+                &["wt", "prune"][..],
+                &["batch", "wt"][..],
+            ] {
+                let result = repo.wt_cli().args(args).output().unwrap();
+                assert!(!result.status.success(), "{args:?}");
+                assert!(stale.exists() && live.exists());
+                assert_eq!(repo.git(&["show-ref"]), before);
+            }
+            checked(repo.wt_cli().args(["wt", "--existing-only", "--execute"]));
             assert!(stale.exists() && !live.exists());
         }
     }
@@ -1200,43 +1295,41 @@ fn combined_cleanup_stops_before_live_deletion_on_structural_prune_failure() {
 }
 
 #[test]
-fn batch_wt_explicitly_includes_registration_cleanup() {
-    let repo = Repo::wt();
-    let (tip, merged, live) = repo.topic("topic", Some("merge"));
-    repo.pr(&tip, "topic", &merged, old_time());
-    let stale = stale_registration(&repo, "stale-safe", false);
-    let unique = stale_registration(&repo, "stale-unique", true);
-    let preview = checked(
-        repo.wt_cli()
-            .args(["batch", "wt", "-d", "3", "--dry-run", "--format", "json"])
-            .arg(&repo.work),
-    );
-    assert!(!text(&preview.stdout).contains("\"kind\":\"registration\""));
-    for mode in ["--dry-run", "--execute"] {
-        let output = checked(
+fn batch_wt_defaults_to_both_scopes_and_can_limit_to_existing() {
+    for existing_only in [false, true] {
+        let repo = Repo::wt();
+        let (tip, merged, live) = repo.topic("topic", Some("merge"));
+        repo.pr(&tip, "topic", &merged, old_time());
+        let stale = stale_registration(&repo, "stale-safe", false);
+        let unique = stale_registration(&repo, "stale-unique", true);
+        let before = repo.git(&["show-ref"]);
+        let scope = if existing_only {
+            &["--existing-only"][..]
+        } else {
+            &[][..]
+        };
+        let single = checked(
             repo.wt_cli()
-                .args([
-                    "batch",
-                    "wt",
-                    "-d",
-                    "3",
-                    mode,
-                    "--include-registrations",
-                    "--format",
-                    "json",
-                ])
-                .arg(&repo.work),
+                .args(["wt", "-d", "3", "--dry-run", "--format", "json"])
+                .args(scope),
         );
-        let doc = json_support::parse(&output.stdout);
-        let executions = doc.get("repositories").array()[0]
-            .get("report")
-            .get("executions")
-            .array();
-        assert!(
-            executions
-                .iter()
-                .any(
-                    |entry| entry.get("target").get("kind").string() == "registration"
+        let expected = json_support::parse(&single.stdout);
+        for mode in ["--dry-run", "--execute"] {
+            let output = checked(
+                repo.wt_cli()
+                    .args(["batch", "wt", "-d", "3", mode, "--format", "json"])
+                    .args(scope)
+                    .arg(&repo.work),
+            );
+            let doc = json_support::parse(&output.stdout);
+            let report = doc.get("repositories").array()[0].get("report");
+            let executions = report.get("executions").array();
+            if mode == "--dry-run" {
+                assert_eq!(report.get("executions"), expected.get("executions"));
+            }
+            assert_eq!(
+                executions.iter().any(|entry| {
+                    entry.get("target").get("kind").string() == "registration"
                         && entry.get("target").get("name").string() == "stale-safe"
                         && entry.get("outcome").string()
                             == if mode == "--dry-run" {
@@ -1244,10 +1337,13 @@ fn batch_wt_explicitly_includes_registration_cleanup() {
                             } else {
                                 "deleted"
                             }
-                )
-        );
-        assert_eq!(stale.exists(), mode == "--dry-run");
-        assert_eq!(live.exists(), mode == "--dry-run");
-        assert!(unique.exists());
+                }),
+                !existing_only
+            );
+            assert_eq!(stale.exists(), existing_only || mode == "--dry-run");
+            assert_eq!(live.exists(), mode == "--dry-run");
+            assert!(unique.exists());
+            assert_eq!(repo.git(&["show-ref"]), before);
+        }
     }
 }

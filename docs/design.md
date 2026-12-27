@@ -81,7 +81,7 @@ Host github.com
 
 ## gitcleanbr からの移行
 
-既存の `gitcleanbr` 関数は自動置換しません。動作確認後に利用者の dotfiles 側で変更する場合は、次のように `br` を明示します。
+既存の `gitcleanbr` 関数は自動置換しません。動作確認後に利用者の dotfiles 側で変更する場合は、次のように `br` を明示します。呼び出し元で `--dry-run` または `--execute` を指定してください。
 
 ```sh
 gitcleanbr() { giclean br "$@"; }
