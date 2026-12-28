@@ -2952,3 +2952,32 @@ fn force_branch_protects_checked_out_and_named_branches() {
             .contains("branch is checked out in a worktree; protected branch name")
     );
 }
+
+#[test]
+fn force_branch_bulk_distinguishes_protection_and_inspection_failure() {
+    let repo = Repo::new();
+    repo.git(&["branch", "topic"]);
+    repo.git(&["branch", "production"]);
+    let args = ["br", "--force", "--format", "json"];
+    let preview = repo.run(&[args.as_slice(), &["--dry-run"]].concat());
+    assert_success(&preview);
+    let doc = json_support::parse(&preview.stdout);
+    assert!(
+        doc.get("decisions")
+            .array()
+            .iter()
+            .any(|row| row.get("reason_code").string() == "protected_branch")
+    );
+    repo.git(&["remote", "remove", "origin"]);
+    let failed = repo.run(&args);
+    assert!(!failed.status.success());
+    let doc = json_support::parse(&failed.stdout);
+    assert_eq!(doc.get("success"), &json_support::Json::Bool(false));
+    assert!(
+        doc.get("decisions")
+            .array()
+            .iter()
+            .any(|row| row.get("reason_code").string() == "inspection_failed")
+    );
+    assert!(repo.exists("topic") && repo.exists("production"));
+}

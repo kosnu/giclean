@@ -4,6 +4,69 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 use std::process::{ExitCode, Stdio};
 
+/// A safety policy can retain a known target without failing the run. An
+/// unsuccessful observation is different: it must abort planning, regardless
+/// of whether the target was specified individually or selected in bulk.
+#[derive(Debug)]
+pub(crate) enum Rejection {
+    Retained(ReasonCode, String),
+    Failed(String),
+}
+pub(crate) type Inspection<T> = Result<T, Rejection>;
+
+impl Rejection {
+    pub(crate) fn retained(reason: ReasonCode, detail: impl Into<String>) -> Self {
+        Self::Retained(reason, detail.into())
+    }
+}
+impl From<String> for Rejection {
+    fn from(value: String) -> Self {
+        Self::Failed(value)
+    }
+}
+impl From<&str> for Rejection {
+    fn from(value: &str) -> Self {
+        Self::Failed(value.into())
+    }
+}
+impl From<Rejection> for String {
+    fn from(value: Rejection) -> Self {
+        match value {
+            Rejection::Retained(_, detail) | Rejection::Failed(detail) => detail,
+        }
+    }
+}
+
+pub(crate) fn select<T>(
+    result: Inspection<T>,
+    target: Target,
+    individual: bool,
+    out: &mut impl Write,
+    report: &mut RunReport,
+) -> Result<Option<T>, String> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(Rejection::Retained(reason, detail)) => {
+            let mut decision = Decision::new(target.clone(), reason);
+            decision.detail = Some(detail.clone());
+            report.record(decision);
+            crate::record_outcome(&mut report.results, &target, Outcome::Skipped);
+            if individual {
+                return Err(detail);
+            }
+            writeln!(out, "Retained {target:?}: {detail}").map_err(|e| e.to_string())?;
+            Ok(None)
+        }
+        Err(Rejection::Failed(detail)) => {
+            let mut decision = Decision::new(target.clone(), ReasonCode::InspectionFailed);
+            decision.detail = Some(detail.clone());
+            report.record(decision);
+            // No deletion was attempted: report the observation failure separately.
+            Err(detail)
+        }
+    }
+}
+
 pub fn hook(
     args: &[OsString],
     report: &mut RunReport,
@@ -201,21 +264,23 @@ fn branches(
     report: &mut RunReport,
 ) -> Result<ExitCode, String> {
     let progress = Progress::start("Checking force branch targets...");
-    let names = if let Some(name) = requested {
-        vec![name.to_str().ok_or("invalid branch name")?.to_owned()]
+    let branches = crate::branch_snapshot(None, None, &progress)?;
+    let targets: Vec<_> = if let Some(name) = requested {
+        let name = name.to_str().ok_or("invalid branch name")?;
+        vec![branches.get(name).ok_or("branch not found; retained")?]
     } else {
-        crate::branch_snapshot(None, None, &progress)?
-            .into_keys()
-            .collect()
+        branches.values().collect()
     };
     let mut selected = Vec::new();
-    for name in names {
-        match branch_review(&name, &progress) {
-            Ok(initial) => selected.push((name, initial)),
-            Err(error) if requested.is_none() => {
-                writeln!(out, "Retained {name:?}: {error}").map_err(|e| e.to_string())?
-            }
-            Err(error) => return Err(error),
+    for target in targets {
+        if let Some(initial) = select(
+            branch_review(&target.name, &progress),
+            target.target(),
+            requested.is_some(),
+            out,
+            report,
+        )? {
+            selected.push((target.name.clone(), initial));
         }
     }
     progress.finish();
@@ -286,18 +351,24 @@ struct BranchReview {
     summary: CommitSummary,
 }
 
-fn branch_review(name: &str, progress: &Progress) -> Result<BranchReview, String> {
+fn branch_review(name: &str, progress: &Progress) -> Inspection<BranchReview> {
     if crate::git_text(&["rev-parse", "--is-inside-work-tree"], progress)?.trim() != "true" {
         return Err("run inside a Git working tree".into());
     }
     let branches = crate::branch_snapshot(None, Some(name), progress)?;
     let branch = branches.get(name).ok_or("branch not found; retained")?;
-    if branch.protection().is_some() {
-        return Err("protected or used branch; retained".into());
+    if let Some(reason) = branch.protection() {
+        return Err(Rejection::retained(
+            reason,
+            "protected or used branch; retained",
+        ));
     }
     let remote = crate::latest_remote_head(progress)?;
     if branch.name == remote.branch {
-        return Err("origin default branch; retained".into());
+        return Err(Rejection::retained(
+            ReasonCode::DefaultBranch,
+            "origin default branch; retained",
+        ));
     }
     let common = crate::git_text(
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],

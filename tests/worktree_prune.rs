@@ -1503,6 +1503,39 @@ fn force_prune_removes_merge_index_and_only_selected_registration() {
 }
 
 #[test]
+fn force_prune_bulk_keeps_recent_and_stops_on_corrupt_index() {
+    let r = Repo::new();
+    r.stale("safe", false);
+    r.stale("recent", false);
+    fs::write(r.0.join(".git/worktrees/recent/COMMIT_EDITMSG"), "new").unwrap();
+    let output = r.run(&["-d", "3", "--force", "--dry-run", "--format", "json"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("\"reason_code\":\"waiting_period\"")
+            && text.contains("\"outcome\":\"skipped\""),
+        "{text}"
+    );
+    r.stale("corrupt", false);
+    let admin = r.0.join(".git/worktrees/corrupt");
+    fs::write(admin.join("index"), "broken index").unwrap();
+    age(&admin);
+    let output = r.run(&["-d", "3", "--force", "--format", "json"]);
+    assert!(!output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("\"success\":false")
+            && text.contains("\"reason_code\":\"inspection_failed\""),
+        "{text}"
+    );
+    assert!(r.exists("safe") && r.exists("recent") && r.exists("corrupt"));
+}
+
+#[test]
 fn force_prune_keeps_live_locked_recent_and_unverifiable_registrations() {
     let r = Repo::new();
     r.git(&["worktree", "add", "--detach", "live"]);

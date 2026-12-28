@@ -1,4 +1,6 @@
 use super::*;
+use crate::ReasonCode;
+use crate::review::{Inspection, Rejection, select};
 use std::io::Write;
 
 // Force inspection is separate from normal verification: known merge state
@@ -46,9 +48,12 @@ pub(super) fn review_target(
     name: &str,
     age: Duration,
     manual: bool,
-) -> Result<(Target, RegistrationReview), String> {
+) -> Inspection<(Target, RegistrationReview)> {
     if !snapshot.candidates.contains(name) && !snapshot.retained.contains_key(name) {
-        return Err("registration is not prunable; retained".into());
+        return Err(Rejection::retained(
+            ReasonCode::RegistrationRetained,
+            "registration is not prunable; retained",
+        ));
     }
     // Membership above establishes an actual single directory entry, not a path.
     let path = snapshot.common.join("worktrees").join(name);
@@ -77,7 +82,10 @@ pub(super) fn review_target(
                     .map_or(true, |elapsed| elapsed < age)
             })
     {
-        return Err("registration younger than selected age; retained".into());
+        return Err(Rejection::retained(
+            ReasonCode::WaitingPeriod,
+            "registration younger than selected age; retained",
+        ));
     }
     verify_metadata(&path, true)?;
     verify_common(&path, &snapshot.common)?;
@@ -106,8 +114,21 @@ pub(super) fn review_target(
     if !crate::valid_oid(&head) || !record.split('\0').any(|f| f == format!("HEAD {head}")) {
         return Err("registration HEAD differs from Git list; retained".into());
     }
-    if !fs::symlink_metadata(path.join("index")).is_ok_and(|m| m.is_file()) {
-        return Err("missing or invalid registration index; retained".into());
+    match fs::symlink_metadata(path.join("index")) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => {
+            return Err(Rejection::retained(
+                ReasonCode::RegistrationRetained,
+                "invalid registration index; retained",
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(Rejection::retained(
+                ReasonCode::RegistrationRetained,
+                "missing registration index; retained",
+            ));
+        }
+        Err(error) => return Err(error.to_string().into()),
     }
     let mut commits = registered_history(&path, &head)?;
     match fs::read_to_string(path.join("MERGE_HEAD")) {
@@ -184,7 +205,10 @@ pub(super) fn review_target(
         None
     };
     if agent == Some(giclean::agents::Protection::Active) {
-        return Err("active agent reference; retained".into());
+        return Err(Rejection::retained(
+            ReasonCode::AgentActive,
+            "active agent reference; retained",
+        ));
     }
     Ok((
         target,
@@ -218,30 +242,30 @@ pub(crate) fn force_registrations(
         {
             continue;
         }
-        match review_target(&initial, id, age, true) {
-            Ok((target, summary)) => {
-                writeln!(out, "Registration {id:?}, worktree {:?}\n{}\nWARNING: registration metadata only; staged index, merge progress and unreachable history may be lost.", target.workpath, summary.description()).map_err(|e| e.to_string())?;
-                for oid in &summary.unique {
-                    writeln!(out, "  {oid}").map_err(|e| e.to_string())?;
-                }
-                chosen.insert(id.clone(), (target, summary));
-                let mut decision =
-                    crate::Decision::new(entry.target.clone(), crate::ReasonCode::ForceAllowed);
-                decision.detail =
-                    Some("explicit force; history/index/merge-state loss permitted".into());
-                report.record(decision);
-                if dry_run {
-                    crate::record_outcome(
-                        &mut report.results,
-                        &entry.target,
-                        crate::Outcome::Candidate,
-                    );
-                }
+        if let Some((target, summary)) = select(
+            review_target(&initial, id, age, true),
+            entry.target.clone(),
+            name.is_some() || workpath.is_some(),
+            out,
+            report,
+        )? {
+            writeln!(out, "Registration {id:?}, worktree {:?}\n{}\nWARNING: registration metadata only; staged index, merge progress and unreachable history may be lost.", target.workpath, summary.description()).map_err(|e| e.to_string())?;
+            for oid in &summary.unique {
+                writeln!(out, "  {oid}").map_err(|e| e.to_string())?;
             }
-            Err(error) if name.is_none() && workpath.is_none() => {
-                writeln!(out, "Retained registration {id:?}: {error}").map_err(|e| e.to_string())?
+            chosen.insert(id.clone(), (target, summary));
+            let mut decision =
+                crate::Decision::new(entry.target.clone(), crate::ReasonCode::ForceAllowed);
+            decision.detail =
+                Some("explicit force; history/index/merge-state loss permitted".into());
+            report.record(decision);
+            if dry_run {
+                crate::record_outcome(
+                    &mut report.results,
+                    &entry.target,
+                    crate::Outcome::Candidate,
+                );
             }
-            Err(error) => return Err(error),
         }
     }
     if chosen.is_empty() && (name.is_some() || workpath.is_some()) {

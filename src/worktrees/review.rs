@@ -1,4 +1,5 @@
 use super::*;
+use crate::review::{Inspection, Rejection, select};
 
 #[derive(Debug, PartialEq, Eq)]
 struct ReviewSnapshot {
@@ -20,31 +21,46 @@ fn review_snapshot(
     include_detached: bool,
     ignored_policy: &IgnoredPolicy,
     progress: &Progress,
-) -> Result<ReviewSnapshot, String> {
+) -> Inspection<ReviewSnapshot> {
     let current = fs::canonicalize(
         git_text(&["rev-parse", "--show-toplevel"], progress)?.trim_end_matches('\n'),
     )
     .map_err(|_| "cannot verify current worktree")?;
-    let root = fs::canonicalize(requested).map_err(|_| "cannot resolve selected worktree")?;
+    let root = fs::canonicalize(requested);
     let mut trees = snapshot(include_detached, progress)?;
     let main = trees.first().ok_or("missing main worktree")?.path.clone();
     let index = trees
         .iter()
-        .position(|tree| fs::canonicalize(&tree.path).is_ok_and(|path| path == root))
+        .position(|tree| {
+            tree.path == requested
+                || root
+                    .as_ref()
+                    .is_ok_and(|root| fs::canonicalize(&tree.path).is_ok_and(|path| &path == root))
+        })
         .ok_or("selected worktree not registered")?;
     let tree = trees.remove(index);
-    if index == 0
-        || root == current
-        || tree.protection.is_some()
-        || tree
-            .branch
-            .as_deref()
-            .is_some_and(|name| matches!(name, "main" | "master" | "production"))
+    let protection = if index == 0 {
+        Some(ReasonCode::MainWorktree)
+    } else if root.as_ref().is_ok_and(|root| root == &current) {
+        Some(ReasonCode::CurrentWorktree)
+    } else if tree.protection.is_some() {
+        tree.protection
+    } else if tree
+        .branch
+        .as_deref()
+        .is_some_and(|name| matches!(name, "main" | "master" | "production"))
     {
-        return Err(
-            "main/current/locked/protected or otherwise unsupported worktree; retained".into(),
-        );
+        Some(ReasonCode::ProtectedBranch)
+    } else {
+        None
+    };
+    if let Some(reason) = protection {
+        return Err(Rejection::retained(
+            reason,
+            "main/current/locked/protected or otherwise unsupported worktree; retained",
+        ));
     }
+    let root = root.map_err(|_| "cannot resolve selected worktree")?;
     let target = Target::Worktree {
         path: tree.path.clone(),
         branch: tree.branch.clone(),
@@ -53,7 +69,10 @@ fn review_snapshot(
     let mut decision = Decision::new(target, ReasonCode::NotInspected);
     protect_with_agents(&tree, &mut decision);
     if decision.reason == ReasonCode::AgentActive {
-        return Err("active agent reference; retained".into());
+        return Err(Rejection::retained(
+            ReasonCode::AgentActive,
+            "active agent reference; retained",
+        ));
     }
     let agent = decision.detail.clone();
     let admin = private_git_dir(&tree.path, progress)?;
@@ -101,10 +120,18 @@ fn review_snapshot(
         &mut decision,
     )?;
     if reason != ReasonCode::InactiveMerged {
-        return Err(format!(
+        let detail = format!(
             "{}; only agent uncertainty can be overridden; retained",
             reason.as_str()
-        ));
+        );
+        return Err(match reason {
+            ReasonCode::StateChanged
+            | ReasonCode::TargetMissing
+            | ReasonCode::PathUnavailable
+            | ReasonCode::InspectionFailed
+            | ReasonCode::NotInspected => Rejection::Failed(detail),
+            _ => Rejection::retained(reason, detail),
+        });
     }
     let summary = crate::review::commit_summary(&tree.oid, &remote, progress)?;
     Ok(ReviewSnapshot {
@@ -165,12 +192,19 @@ pub(crate) fn force(
             }
             continue;
         }
-        match review_snapshot(&tree.path, age, include_detached, ignored_policy, &progress) {
-            Ok(initial) => selected.push(initial),
-            Err(error) if requested.is_none() => {
-                writeln!(out, "Retained {:?}: {error}", tree.path).map_err(|e| e.to_string())?
-            }
-            Err(error) => return Err(error),
+        let target = Target::Worktree {
+            path: tree.path.clone(),
+            branch: tree.branch.clone(),
+            oid: tree.oid.clone(),
+        };
+        if let Some(initial) = select(
+            review_snapshot(&tree.path, age, include_detached, ignored_policy, &progress),
+            target,
+            requested.is_some(),
+            out,
+            report,
+        )? {
+            selected.push(initial);
         }
     }
     progress.finish();

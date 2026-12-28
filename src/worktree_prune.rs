@@ -1106,7 +1106,7 @@ fn verify_common(path: &Path, expected: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn verify_metadata(path: &Path, allow_merge: bool) -> Result<(), String> {
+fn verify_metadata(path: &Path, allow_merge: bool) -> crate::review::Inspection<()> {
     // Validate before any command opens this registration as a repository.
     // Per-worktree config is loaded before -c overrides, including includes.
     if path.join("config.worktree").exists() {
@@ -1141,8 +1141,9 @@ fn verify_metadata(path: &Path, allow_merge: bool) -> Result<(), String> {
         .iter()
         .any(|allowed| name == *allowed)
         {
-            return Err(format!(
-                "operation state or unknown registration metadata {name:?}; retained"
+            return Err(crate::review::Rejection::retained(
+                crate::ReasonCode::RegistrationRetained,
+                format!("operation state or unknown registration metadata {name:?}; retained"),
             ));
         }
     }
@@ -1243,12 +1244,15 @@ fn sparse_checkout_only(path: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
-fn verify_worktree_config(path: &Path) -> Result<(), String> {
+fn verify_worktree_config(path: &Path) -> crate::review::Inspection<()> {
     if !fs::symlink_metadata(path)
         .map_err(|e| e.to_string())?
         .is_file()
     {
-        return Err("config.worktree is not a regular file; retained".into());
+        return Err(crate::review::Rejection::retained(
+            crate::ReasonCode::RegistrationRetained,
+            "config.worktree is not a regular file; retained",
+        ));
     }
     // Explicit file scope and --no-includes parse syntax without following any
     // includes. Accept only vetted checkout booleans and inert Codex metadata;
@@ -1276,20 +1280,27 @@ fn verify_worktree_config(path: &Path) -> Result<(), String> {
             key,
             "core.bare" | "core.sparsecheckout" | "core.sparsecheckoutcone" | "index.sparse"
         ) {
-            return Err(format!("unsupported config.worktree key {key:?}; retained"));
+            return Err(crate::review::Rejection::retained(
+                crate::ReasonCode::RegistrationRetained,
+                format!("unsupported config.worktree key {key:?}; retained"),
+            ));
         }
         let value = value.to_ascii_lowercase();
         let boolean = match value.as_str() {
             "true" | "yes" | "on" | "1" => true,
             "false" | "no" | "off" | "0" | "" => false,
             _ => {
-                return Err(format!(
-                    "unverifiable config.worktree boolean {key:?}; retained"
+                return Err(crate::review::Rejection::retained(
+                    crate::ReasonCode::RegistrationRetained,
+                    format!("unverifiable config.worktree boolean {key:?}; retained"),
                 ));
             }
         };
         if key == "core.bare" && boolean {
-            return Err("bare config.worktree cannot be verified; retained".into());
+            return Err(crate::review::Rejection::retained(
+                crate::ReasonCode::RegistrationRetained,
+                "bare config.worktree cannot be verified; retained",
+            ));
         }
     }
     Ok(())

@@ -13,7 +13,7 @@ giclean wt prune -d 7 --dry-run --format json
 
 ## 出力と終了状態
 
-stdout は UTF-8 JSON object 1個と改行のみ。候補なし・途中失敗でも収集済みの結果を返します。進捗・診断は stderr へ。強制終了や出力先の書き込み失敗では完全な JSON を保証しません。
+stdout は UTF-8 JSON object 1個と改行のみ。候補なし・途中失敗でも収集済みの結果を返します。一括強制削除の保護対象は `skipped`、検査失敗は `inspection_failed`（削除未実行）と全体エラーで区別します。進捗・診断は stderr へ。強制終了や出力先の書き込み失敗では完全な JSON を保証しません。
 
 - `0`: 正常（候補なし・dry-run 含む）。
 - `1`: 照会・再検査・削除・出力などの失敗。

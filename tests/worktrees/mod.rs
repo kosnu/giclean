@@ -1111,6 +1111,37 @@ fn stale_registration(repo: &Repo, name: &str, unique: bool) -> PathBuf {
 }
 
 #[test]
+fn force_worktree_bulk_keeps_protected_rows_and_stops_on_failed_query() {
+    let repo = Repo::wt();
+    let (tip, merged, tree) = repo.topic("topic", Some("merge"));
+    repo.pr(&tip, "topic", &merged, old_time());
+    let (_, _, locked) = repo.topic("locked", Some("merge"));
+    repo.git(&["worktree", "lock", locked.to_str().unwrap()]);
+    let stale = stale_registration(&repo, "stale", true);
+    let args = ["wt", "--force", "--format", "json"];
+    let preview = checked(repo.wt_cli().args(args).arg("--dry-run"));
+    let doc = json_support::parse(&preview.stdout);
+    assert!(
+        doc.get("decisions")
+            .array()
+            .iter()
+            .any(|row| row.get("reason_code").string() == "locked_worktree")
+    );
+    fs::write(repo.root.join("gh-fail"), "").unwrap();
+    let failed = repo.wt_cli().args(args).output().unwrap();
+    assert!(!failed.status.success());
+    let doc = json_support::parse(&failed.stdout);
+    assert_eq!(doc.get("success"), &json_support::Json::Bool(false));
+    assert!(
+        doc.get("decisions")
+            .array()
+            .iter()
+            .any(|row| row.get("reason_code").string() == "inspection_failed")
+    );
+    assert!(tree.exists() && locked.exists() && stale.exists());
+}
+
+#[test]
 fn force_combined_targets_only_the_named_stale_path_and_supports_json() {
     let repo = Repo::wt();
     let first = stale_registration(&repo, "first", true);
