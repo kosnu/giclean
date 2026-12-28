@@ -133,8 +133,9 @@ def compare(baseline, candidate, samples):
         commands = {binary: repo.cleanup_args(binary) for binary in (baseline, candidate)}
         for case in repo.cases():
             repo.configure(case[1])
-            for binary in (baseline, candidate):
-                repo.measure(binary, case, commands[binary])  # Warm up both versions once.
+            # Warm up twice in balanced order, then keep all measured pairs.
+            for binary in (baseline, candidate, candidate, baseline):
+                repo.measure(binary, case, commands[binary])
             timings = {"baseline": [], "candidate": []}
             for sample in range(samples):
                 order = [("baseline", baseline), ("candidate", candidate)]
@@ -152,11 +153,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", required=True, type=Path)
     parser.add_argument("--candidate", required=True, type=Path)
-    parser.add_argument("--samples", type=int, default=7)
+    parser.add_argument("--samples", type=int, default=12,
+                        help="paired measurements per case (default: 12, balanced AB/BA order)")
     parser.add_argument("--output", type=Path, default=Path("performance-results.json"))
     args = parser.parse_args()
-    if args.samples < 3 or args.samples % 2 == 0:
-        parser.error("--samples must be an odd number of at least 3")
+    if args.samples < 4 or args.samples % 2 != 0:
+        parser.error("--samples must be an even number of at least 4")
     baseline, candidate = args.baseline.resolve(strict=True), args.candidate.resolve(strict=True)
     results = compare(baseline, candidate, args.samples)
     report = dict(baseline=str(baseline), candidate=str(candidate),

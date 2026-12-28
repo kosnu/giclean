@@ -129,6 +129,7 @@ impl Branch {
     }
 }
 
+#[derive(PartialEq, Eq)]
 struct RemoteHead {
     branch: String,
     oid: String,
@@ -603,20 +604,44 @@ fn squash_proofs(
         .collect();
     let commits: Vec<_> = commits.into_iter().collect();
     let mut trees = BTreeMap::new();
+    let mut target_parent = None;
     for chunk in commits.chunks(BATCH_SIZE) {
-        let mut command = git(&["rev-parse", "--revs-only", "--end-of-options"]);
-        command.args(chunk.iter().map(|commit| format!("{commit}^{{tree}}")));
-        let output = git_command_text(command, "rev-parse", progress)?;
-        let ids: Vec<_> = output.lines().collect();
-        if ids.len() != chunk.len() || ids.iter().any(|oid| !valid_oid(oid)) {
-            return Err("cannot parse tree IDs".into());
+        // Resolve commit/tree pairs in one object walk instead of peeling each
+        // revision separately. Include the target's first parent so a
+        // one-commit ancestry range needs no additional history process.
+        let mut command = git(&[
+            "rev-list",
+            "--no-walk=unsorted",
+            "--format=%H %T %P",
+            "--no-commit-header",
+        ]);
+        command.args(chunk).arg("--");
+        let output = git_command_text(command, "rev-list", progress)?;
+        let mut lines = output.lines();
+        for commit in chunk {
+            let mut fields = lines
+                .next()
+                .ok_or("cannot parse tree IDs")?
+                .split_whitespace();
+            if fields.next() != Some(*commit) {
+                return Err("cannot parse tree IDs".into());
+            }
+            let tree = fields
+                .next()
+                .filter(|oid| valid_oid(oid))
+                .ok_or("cannot parse tree IDs")?;
+            let parents: Vec<_> = fields.collect();
+            if parents.iter().any(|oid| !valid_oid(oid)) {
+                return Err("cannot parse commit parents".into());
+            }
+            if *commit == target {
+                target_parent = parents.first().map(|oid| (*oid).to_owned());
+            }
+            trees.insert(*commit, tree.to_owned());
         }
-        trees.extend(
-            chunk
-                .iter()
-                .zip(ids)
-                .map(|(commit, tree)| (*commit, tree.to_owned())),
-        );
+        if lines.next().is_some() {
+            return Err("unexpected trailing commit/tree IDs".into());
+        }
     }
     let mut included = BTreeSet::new();
     let mut virtual_proofs = BTreeMap::new();
@@ -668,26 +693,39 @@ fn squash_proofs(
         // Reuse this batch's branch diffs; do not walk the same trees again.
         let mut pending = BTreeMap::<&str, Vec<&str>>::new();
         for (tip, base) in chunk {
-            if !included.contains(*tip) && trees[tip.as_str()] != trees[base.as_str()] {
+            if base.as_str() != target
+                && !included.contains(*tip)
+                && trees[tip.as_str()] != trees[base.as_str()]
+            {
                 pending.entry(base.as_str()).or_default().push(tip.as_str());
             }
         }
         let mut virtual_histories = BTreeMap::new();
         for (base, mut tips) in pending {
-            let range = format!("{base}..{target}");
-            let output = git_text(
-                &[
-                    "rev-list",
-                    "--format=%H %P %T",
-                    "--no-commit-header",
-                    "--first-parent",
-                    "--ancestry-path",
-                    &range,
-                    "--",
-                ],
-                progress,
-            )?;
-            let commits = virtual_merge::parse_history(&output)?;
+            // A range ending at a direct first-parent child contains only that
+            // child. Other histories still use Git's original ancestry walk.
+            let commits = if target_parent.as_deref() == Some(base) {
+                vec![virtual_merge::Commit {
+                    oid: target.to_owned(),
+                    parent: base.to_owned(),
+                    tree: trees[target].clone(),
+                }]
+            } else {
+                let range = format!("{base}..{target}");
+                let output = git_text(
+                    &[
+                        "rev-list",
+                        "--format=%H %P %T",
+                        "--no-commit-header",
+                        "--first-parent",
+                        "--ancestry-path",
+                        &range,
+                        "--",
+                    ],
+                    progress,
+                )?;
+                virtual_merge::parse_history(&output)?
+            };
             let mut history = BTreeSet::new();
             let mut oldest = None;
             for commit in &commits {

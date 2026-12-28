@@ -272,9 +272,10 @@ fn branches(
         branches.values().collect()
     };
     let mut selected = Vec::new();
+    let mut context = None;
     for target in targets {
         if let Some(initial) = select(
-            branch_review(&target.name, &progress),
+            branch_review(target, &mut context, &progress),
             target.target(),
             requested.is_some(),
             out,
@@ -285,7 +286,16 @@ fn branches(
     }
     progress.finish();
     for (name, initial) in selected {
-        let _ = branch(&name, initial, dry_run, out, report)?;
+        let _ = branch(
+            &name,
+            initial,
+            context
+                .as_ref()
+                .ok_or("missing branch inspection context")?,
+            dry_run,
+            out,
+            report,
+        )?;
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -293,6 +303,7 @@ fn branches(
 fn branch(
     name: &str,
     initial: BranchReview,
+    context: &BranchContext,
     dry_run: bool,
     out: &mut impl Write,
     report: &mut RunReport,
@@ -304,7 +315,7 @@ fn branch(
     let mut decision = Decision::new(target.clone(), ReasonCode::ForceAllowed);
     decision.detail = Some("explicit force; merge inclusion not required".into());
     report.record(decision);
-    writeln!(out, "Branch {name:?}, HEAD {oid}\nLatest origin/{}: {}\nDeletion scope: local branch ref and its reflog/config only; worktrees and remote branches remain.\nWARNING: unmerged commits (including branch reflog history) may become unreachable and local branch metadata is not backed up. Stop other Git operations while executing.", initial.remote.0, initial.remote.1).map_err(|e| e.to_string())?;
+    writeln!(out, "Branch {name:?}, HEAD {oid}\nLatest origin/{}: {}\nDeletion scope: local branch ref and its reflog/config only; worktrees and remote branches remain.\nWARNING: unmerged commits (including branch reflog history) may become unreachable and local branch metadata is not backed up. Stop other Git operations while executing.", context.remote.branch, context.remote.oid).map_err(|e| e.to_string())?;
     initial.summary.print(out).map_err(|e| e.to_string())?;
     if dry_run {
         crate::record_outcome(&mut report.results, &target, Outcome::Candidate);
@@ -312,7 +323,10 @@ fn branch(
         return Ok(ExitCode::SUCCESS);
     }
     let progress = Progress::start("Rechecking selected branch...");
-    if branch_review(name, &progress)? != initial {
+    // Re-query origin at the deletion boundary, as before. The summary is
+    // a pure function of immutable commit IDs and the captured reflog; there
+    // is no need to traverse or diff those same objects again if unchanged.
+    if branch_context(&progress)? != *context || branch_reflog(name, &progress)? != initial.reflog {
         return Err("branch, reflog, or origin changed; nothing deleted".into());
     }
     // Recheck exact identity and use Git's branch deletion, which also vetoes checked-out branches.
@@ -342,48 +356,73 @@ fn branch(
 }
 
 #[derive(PartialEq, Eq)]
-struct BranchReview {
-    target: Target,
-    remote: (String, String),
+struct BranchContext {
+    remote: crate::RemoteHead,
     common: std::path::PathBuf,
     common_identity: (u64, u64),
+}
+
+struct BranchReview {
+    target: Target,
     reflog: String,
     summary: CommitSummary,
 }
 
-fn branch_review(name: &str, progress: &Progress) -> Inspection<BranchReview> {
-    if crate::git_text(&["rev-parse", "--is-inside-work-tree"], progress)?.trim() != "true" {
+fn branch_context(progress: &Progress) -> Result<BranchContext, String> {
+    let meta = crate::git_text(
+        &[
+            "rev-parse",
+            "--is-inside-work-tree",
+            "--path-format=absolute",
+            "--git-common-dir",
+            "--is-shallow-repository",
+        ],
+        progress,
+    )?;
+    let fields: Vec<_> = meta.lines().collect();
+    let ["true", common, shallow] = fields.as_slice() else {
         return Err("run inside a Git working tree".into());
+    };
+    let common = std::fs::canonicalize(common).map_err(|_| "cannot verify repository identity")?;
+    if *shallow != "false" || common.join("info/grafts").exists() {
+        return Err("shallow or grafted history; retained".into());
     }
-    let branches = crate::branch_snapshot(None, Some(name), progress)?;
-    let branch = branches.get(name).ok_or("branch not found; retained")?;
+    Ok(BranchContext {
+        remote: crate::latest_remote_head(progress)?,
+        common_identity: directory_identity(&common)?,
+        common,
+    })
+}
+
+fn branch_reflog(name: &str, progress: &Progress) -> Result<String, String> {
+    let reference = format!("refs/heads/{name}");
+    crate::git_text(&["reflog", "show", "--format=%H", &reference], progress)
+}
+
+fn branch_review(
+    branch: &crate::Branch,
+    context: &mut Option<BranchContext>,
+    progress: &Progress,
+) -> Inspection<BranchReview> {
     if let Some(reason) = branch.protection() {
         return Err(Rejection::retained(
             reason,
             "protected or used branch; retained",
         ));
     }
-    let remote = crate::latest_remote_head(progress)?;
-    if branch.name == remote.branch {
+    // All selected branches share the initial repository/remote snapshot.
+    // No cache survives this invocation; each deletion still rechecks state.
+    if context.is_none() {
+        *context = Some(branch_context(progress)?);
+    }
+    let context = context.as_ref().unwrap();
+    if branch.name == context.remote.branch {
         return Err(Rejection::retained(
             ReasonCode::DefaultBranch,
             "origin default branch; retained",
         ));
     }
-    let common = crate::git_text(
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        progress,
-    )?;
-    let common = std::fs::canonicalize(common.trim_end_matches('\n'))
-        .map_err(|_| "cannot verify repository identity")?;
-    if crate::git_text(&["rev-parse", "--is-shallow-repository"], progress)?.trim() != "false"
-        || common.join("info/grafts").exists()
-    {
-        return Err("shallow or grafted history; retained".into());
-    }
-    let common_identity = directory_identity(&common)?;
-    let reference = format!("refs/heads/{name}");
-    let reflog = crate::git_text(&["reflog", "show", "--format=%H", &reference], progress)?;
+    let reflog = branch_reflog(&branch.name, progress)?;
     let ids = reflog.lines().collect::<std::collections::BTreeSet<_>>();
     if !ids.iter().copied().all(crate::valid_oid) {
         return Err("cannot verify branch reflog; retained".into());
@@ -391,14 +430,11 @@ fn branch_review(name: &str, progress: &Progress) -> Inspection<BranchReview> {
     let summary = summarize_commits(
         &branch.oid,
         &ids.into_iter().collect::<Vec<_>>(),
-        &remote,
+        &context.remote,
         progress,
     )?;
     Ok(BranchReview {
         target: branch.target(),
-        remote: (remote.branch, remote.oid),
-        common,
-        common_identity,
         reflog,
         summary,
     })

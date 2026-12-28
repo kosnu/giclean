@@ -976,7 +976,7 @@ mod unix {
         }
         let calls_path = repo.root.join("calls");
         let calls = fs::read_to_string(&calls_path).unwrap();
-        assert_eq!(calls.lines().filter(|call| *call == "rev-list").count(), 8);
+        assert_eq!(calls.lines().filter(|call| *call == "rev-list").count(), 12);
         repo.git(&["branch", "a-merged", &base]);
         for failure in ["exit", "malformed", "foreign"] {
             let before = repo.git(&["show-ref"]);
@@ -1011,7 +1011,7 @@ mod unix {
         assert_success(&output);
         assert_eq!(text(&output.stdout), "candidate: squash");
         let calls = fs::read_to_string(&calls_path).unwrap();
-        assert_eq!(calls.lines().filter(|call| *call == "rev-list").count(), 2);
+        assert_eq!(calls.lines().filter(|call| *call == "rev-list").count(), 3);
         let output = repo.run(&["br"]);
         assert_success(&output);
         assert_eq!(text(&output.stdout), "squash: deleted");
@@ -1093,7 +1093,7 @@ mod unix {
         );
         assert_eq!(repo.git(&["show-ref"]), before);
         let calls = fs::read_to_string(repo.root.join("calls")).unwrap();
-        assert_eq!(calls.lines().filter(|call| *call == "rev-list").count(), 2);
+        assert_eq!(calls.lines().filter(|call| *call == "rev-list").count(), 3);
         let output = repo.run(&["br"]);
         assert_success(&output);
         assert_eq!(
@@ -2146,7 +2146,7 @@ mod unix {
     fn squash_detection_errors_stop_before_any_deletion() {
         for condition in [
             "[ \"$1\" = rev-parse ] && [ \"${2:-}\" = --revs-only ]",
-            "[ \"$1\" = rev-parse ] && case \"${4:-}\" in *'^{tree}') true ;; *) false ;; esac",
+            "[ \"$1\" = rev-list ] && [ \"${2:-}\" = --no-walk=unsorted ]",
             "[ \"$1\" = diff-tree ]",
         ] {
             let repo = Repo::new();
@@ -2187,15 +2187,17 @@ mod unix {
             repo.git(&["commit", "-m", "later edit"]);
             repo.git(&["push", "origin", "main"]);
             let hook = match failure {
-                "query" => "if [ \"$1\" = rev-list ]; then exit 91; fi",
+                "query" => {
+                    "if [ \"$1\" = rev-list ] && [ \"${2:-}\" != --no-walk=unsorted ]; then exit 91; fi"
+                }
                 "query-response" => {
-                    "if [ \"$1\" = rev-list ]; then printf 'invalid\\n'; exit 0; fi"
+                    "if [ \"$1\" = rev-list ] && [ \"${2:-}\" != --no-walk=unsorted ]; then printf 'invalid\\n'; exit 0; fi"
                 }
                 "diff" => {
-                    "if [ \"$1\" = rev-list ]; then touch ../history-queried; fi\nif [ \"$1\" = diff-tree ] && [ -f ../history-queried ]; then exit 91; fi"
+                    "if [ \"$1\" = rev-list ] && [ \"${2:-}\" != --no-walk=unsorted ]; then touch ../history-queried; fi\nif [ \"$1\" = diff-tree ] && [ -f ../history-queried ]; then exit 91; fi"
                 }
                 _ => {
-                    "if [ \"$1\" = rev-list ]; then touch ../history-queried; fi\nif [ \"$1\" = diff-tree ] && [ -f ../history-queried ]; then cat > /dev/null; printf 'invalid\\n'; exit 0; fi"
+                    "if [ \"$1\" = rev-list ] && [ \"${2:-}\" != --no-walk=unsorted ]; then touch ../history-queried; fi\nif [ \"$1\" = diff-tree ] && [ -f ../history-queried ]; then cat > /dev/null; printf 'invalid\\n'; exit 0; fi"
                 }
             };
             let before = repo.git(&["show-ref"]);
@@ -2310,7 +2312,7 @@ mod unix {
         assert_eq!(repo.git(&["show-ref"]), before);
         assert!(!repo.work.join(".git/FETCH_HEAD").exists());
         let calls = fs::read_to_string(repo.root.join("calls")).unwrap();
-        assert_eq!(calls.lines().filter(|call| *call == "rev-parse").count(), 6);
+        assert_eq!(calls.lines().filter(|call| *call == "rev-parse").count(), 4);
         assert_eq!(calls.lines().filter(|call| *call == "diff-tree").count(), 2);
         assert_eq!(calls.lines().filter(|call| *call == "ls-remote").count(), 1);
         assert!(
@@ -2321,10 +2323,30 @@ mod unix {
     }
 
     #[test]
+    fn force_branch_shares_remote_preflight_without_skipping_deletion_rechecks() {
+        for dry_run in [true, false] {
+            let repo = Repo::new();
+            for branch in ["topic-a", "topic-b", "topic-c"] {
+                repo.git(&["branch", branch]);
+            }
+            let hook = r#"if [ "$1" = ls-remote ] && [ "$(grep -c '^ls-remote$' "$calls")" -gt 1 ]; then exit 91; fi"#;
+            let mut command = shim_with_mode(&repo, hook, dry_run);
+            let output = command.arg("--force").output().unwrap();
+            assert_eq!(output.status.success(), dry_run);
+            let calls = fs::read_to_string(repo.root.join("calls")).unwrap();
+            assert_eq!(
+                calls.lines().filter(|call| *call == "ls-remote").count(),
+                if dry_run { 1 } else { 2 }
+            );
+            assert!(repo.exists("topic-a") && repo.exists("topic-b") && repo.exists("topic-c"));
+        }
+    }
+
+    #[test]
     fn malformed_batch_responses_stop_before_any_deletion() {
         for condition in [
             "[ \"$1\" = rev-parse ] && [ \"${2:-}\" = --revs-only ]",
-            "[ \"$1\" = rev-parse ] && case \"${4:-}\" in *'^{tree}') true ;; *) false ;; esac",
+            "[ \"$1\" = rev-list ] && [ \"${2:-}\" = --no-walk=unsorted ]",
             "[ \"$1\" = diff-tree ]",
         ] {
             let repo = Repo::new();
