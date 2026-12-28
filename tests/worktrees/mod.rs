@@ -1055,12 +1055,13 @@ fn interactive_wt_resolves_config_before_selection_and_cli_age_wins() {
 }
 
 #[test]
-fn individual_worktree_review_overrides_only_explicit_agent_uncertainty() {
-    for case in ["discard", "cancel", "changed", "active", "dirty"] {
+fn force_worktree_overrides_only_agent_uncertainty() {
+    for case in ["individual", "bulk", "active", "dirty"] {
         let repo = Repo::wt();
         let (tip, merged, tree) = repo.topic("topic", Some("merge"));
         repo.pr(&tip, "topic", &merged, old_time());
-        let (_, _, other) = repo.topic("other", Some("merge"));
+        let (other_tip, other_merged, other) = repo.topic("other", Some("merge"));
+        repo.pr(&other_tip, "other", &other_merged, old_time());
         fs::create_dir(repo.root.join(".codex")).unwrap();
         if case == "active" {
             fs::write(
@@ -1072,8 +1073,11 @@ fn individual_worktree_review_overrides_only_explicit_agent_uncertainty() {
         if case == "dirty" {
             fs::write(tree.join("private"), "SECRET").unwrap();
         }
-        let args = ["wt", "-d", "3", "--review-retained", tree.to_str().unwrap()];
-        let preview = repo.wt_cli().args(args).arg("--dry-run").output().unwrap();
+        let mut args = vec!["wt", "-d", "3", "--force"];
+        if case != "bulk" {
+            args.push(tree.to_str().unwrap());
+        }
+        let preview = repo.wt_cli().args(&args).arg("--dry-run").output().unwrap();
         if matches!(case, "active" | "dirty") {
             assert!(!preview.status.success(), "{}", text(&preview.stdout));
             assert!(tree.exists());
@@ -1081,26 +1085,11 @@ fn individual_worktree_review_overrides_only_explicit_agent_uncertainty() {
         }
         assert_success(&preview);
         assert!(text(&preview.stdout).contains("incomplete_coverage"));
-        assert!(!repo.wt_cli().args(args).output().unwrap().status.success());
-        let mutation = if case == "changed" {
-            format!("printf changed > {}/new-file", quote(&tree))
-        } else {
-            String::new()
-        };
-        let output = super::manual_interactive(
-            &repo.wt_cli(),
-            &args,
-            &mutation,
-            if case == "cancel" { "" } else { "discard" },
-        );
-        assert_eq!(
-            output.status.success(),
-            case != "changed",
-            "{}",
-            text(&output.stdout)
-        );
-        assert_eq!(tree.exists(), case != "discard");
-        assert!(repo.exists("topic") && other.exists());
+        assert!(tree.exists() && other.exists());
+        assert_success(&repo.wt_cli().args(&args).output().unwrap());
+        assert!(!tree.exists());
+        assert_eq!(other.exists(), case != "bulk");
+        assert!(repo.exists("topic"));
     }
 }
 
@@ -1119,6 +1108,38 @@ fn stale_registration(repo: &Repo, name: &str, unique: bool) -> PathBuf {
     let admin = repo.work.join(".git/worktrees").join(name);
     age_directory(&admin);
     admin
+}
+
+#[test]
+fn force_combined_targets_only_the_named_stale_path_and_supports_json() {
+    let repo = Repo::wt();
+    let first = stale_registration(&repo, "first", true);
+    let second = stale_registration(&repo, "second", true);
+    let path = repo.root.join("first");
+    let refs = repo.git(&["show-ref"]);
+    let args = ["wt", "--force", path.to_str().unwrap(), "--format", "json"];
+    let preview = checked(repo.wt_cli().args(args).arg("--dry-run"));
+    let json = json_support::parse(&preview.stdout);
+    let results = json.get("executions").array();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].get("outcome").string(), "candidate");
+    assert!(first.exists() && second.exists());
+    let output = checked(repo.wt_cli().args(args));
+    let json = json_support::parse(&output.stdout);
+    assert_eq!(
+        json.get("executions").array()[0].get("outcome").string(),
+        "deleted"
+    );
+    assert!(!first.exists() && second.exists());
+    let old = repo
+        .wt_cli()
+        .args(["wt", "prune", "-d", "3", "--review-retained", "second"])
+        .output()
+        .unwrap();
+    assert!(!old.status.success() && second.exists());
+    checked(repo.wt_cli().args(["wt", "--force"]));
+    assert!(!second.exists());
+    assert_eq!(repo.git(&["show-ref"]), refs);
 }
 
 #[test]

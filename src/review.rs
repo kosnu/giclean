@@ -1,7 +1,7 @@
-//! Explicit review of one retained target. Never part of automatic/batch cleanup.
+//! Explicit force cleanup. Never part of automatic/batch cleanup.
 use crate::{Action, Decision, Outcome, OutputFormat, Progress, ReasonCode, RunReport, Target};
 use std::ffi::OsString;
-use std::io::{self, BufRead, IsTerminal, Write};
+use std::io::{self, Write};
 use std::process::{ExitCode, Stdio};
 
 pub fn hook(
@@ -9,112 +9,103 @@ pub fn hook(
     report: &mut RunReport,
     policy: &crate::worktrees::IgnoredPolicy,
 ) -> Option<ExitCode> {
-    if !args.first().is_some_and(|arg| arg == "br" || arg == "wt") {
+    let command = args.first()?.to_str()?;
+    if !matches!(command, "br" | "wt" | "wt-prune") {
         return None;
     }
     let mut rest = vec![args[0].clone()];
-    let mut name = None;
+    let mut force = false;
+    let mut targets = Vec::new();
     let mut iter = args[1..].iter();
     while let Some(arg) = iter.next() {
-        if arg == "--review-retained" {
-            if name.is_some() {
-                return Some(fail("specify --review-retained once"));
+        if arg == "--force" {
+            if force {
+                return Some(fail("specify --force once"));
             }
-            name = match iter.next().filter(|v| !v.is_empty()) {
-                Some(v) => Some(v.clone()),
-                None => return Some(fail("--review-retained requires a target")),
-            };
-        } else {
+            force = true;
+        } else if arg == "--" {
+            targets.extend(iter.cloned());
+            break;
+        } else if arg.to_str().is_some_and(|s| s.starts_with('-')) {
             rest.push(arg.clone());
-            if matches!(
+            if (matches!(
                 arg.to_str(),
-                Some(
-                    "--format"
-                        | "--allow-ignored"
-                        | "--allow-ignored-if-same-as-main"
-                        | "--days"
-                        | "--hours"
-                        | "-d"
-                        | "-h"
-                )
-            ) && let Some(value) = iter.next()
+                Some("--format" | "--allow-ignored" | "--allow-ignored-if-same-as-main")
+            ) || (command != "br"
+                && matches!(arg.to_str(), Some("-d" | "--days" | "-h" | "--hours"))))
+                && let Some(value) = iter.next()
             {
                 rest.push(value.clone());
             }
+        } else {
+            targets.push(arg.clone());
         }
     }
-    let name = name?;
+    if !force {
+        return None;
+    }
     let result = (|| {
-        let (action, format) =
-            crate::parse_options(rest.into_iter(), policy.clone(), crate::Invocation::Review)?;
-        if format != OutputFormat::Text {
-            return Err("--review-retained requires text output".into());
-        }
-        // The individual review command chooses its target explicitly; combined
-        // execution is never a valid way to invoke it.
-        if matches!(
-            &action,
-            Action::Worktrees {
-                combined: true,
-                dry_run: false,
-                ..
-            } | Action::Worktrees {
-                allow_squash: true,
-                ..
-            }
-        ) {
-            return Err(
-                "--review-retained requires individual cleanup without history loss permission"
-                    .into(),
-            );
-        }
-        let dry_run = match action {
-            Action::Branches { dry_run, .. } | Action::Worktrees { dry_run, .. } => dry_run,
-            _ => return Err("expected br or wt".into()),
-        };
-        if !dry_run {
-            require_terminal()?;
+        if targets.len() > 1 {
+            return Err("--force accepts at most one exact target".into());
         }
         require_repository_environment()?;
-        let mut out = io::stdout().lock();
-        match action {
-            Action::Branches { .. } => branch(
-                name.to_str().ok_or("invalid branch name")?,
-                dry_run,
-                &mut out,
-                report,
-            ),
+        let target = targets.first();
+        if command == "wt-prune" {
+            return crate::worktree_prune::force(&rest[1..], target, report);
+        }
+        let (action, format) =
+            crate::parse_options(rest.into_iter(), policy.clone(), crate::Invocation::Force)?;
+        let dry_run = match &action {
+            Action::Branches { dry_run, .. } | Action::Worktrees { dry_run, .. } => *dry_run,
+            _ => return Err("expected br or wt cleanup".into()),
+        };
+        let mut stdout = io::stdout().lock();
+        let mut sink = io::sink();
+        let mut output: &mut dyn Write = if format == OutputFormat::Json {
+            &mut sink
+        } else {
+            &mut stdout
+        };
+        let result = match action {
+            Action::Branches { .. } => branches(target, dry_run, &mut output, report),
             Action::Worktrees {
                 age,
                 include_detached,
                 ignored_policy,
+                combined,
+                allow_squash,
                 ..
-            } => crate::worktrees::review_retained(
-                std::path::Path::new(&name),
-                age,
-                include_detached,
-                &ignored_policy,
-                dry_run,
-                &mut out,
-                report,
-            ),
+            } => {
+                if allow_squash {
+                    return Err(
+                        "--force and --allow-squash-history-loss are mutually exclusive".into(),
+                    );
+                }
+                crate::worktrees::force(
+                    target.map(std::path::Path::new),
+                    age,
+                    include_detached,
+                    &ignored_policy,
+                    (combined, dry_run),
+                    &mut output,
+                    report,
+                )
+            }
             _ => unreachable!(),
+        };
+        report.finish(&result);
+        if format == OutputFormat::Json {
+            crate::json_result(&mut stdout, command, dry_run, report, result)
+        } else {
+            result
         }
     })();
     report.finish(&result);
     Some(result.unwrap_or_else(|error| fail(&error)))
 }
-
 fn fail(error: &str) -> ExitCode {
     eprintln!("giclean: {error}");
     ExitCode::FAILURE
-}
-
-pub fn require_terminal() -> Result<(), String> {
-    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-        return Err("--review-retained requires terminal stdin and stdout to discard".into());
-    }
-    Ok(())
 }
 
 pub fn require_repository_environment() -> Result<(), String> {
@@ -134,20 +125,10 @@ pub fn require_repository_environment() -> Result<(), String> {
         "GIT_REPLACE_REF_BASE",
     ] {
         if std::env::var_os(var).is_some() {
-            return Err(format!("unset {var} before individual review; retained"));
+            return Err(format!("unset {var} before force cleanup; retained"));
         }
     }
     Ok(())
-}
-
-pub fn confirm(out: &mut impl Write) -> Result<bool, String> {
-    confirmation(&mut io::stdin().lock(), out).map_err(|e| e.to_string())
-}
-fn confirmation(input: &mut impl BufRead, out: &mut impl Write) -> io::Result<bool> {
-    write!(out, "Discard this target only? Type discard: ")?;
-    out.flush()?;
-    let mut line = String::new();
-    Ok(input.read_line(&mut line)? > 0 && line.ends_with('\n') && line.trim() == "discard")
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -213,26 +194,56 @@ fn summarize_commits(
     Ok(CommitSummary { unique, diff })
 }
 
-fn branch(
-    name: &str,
+fn branches(
+    requested: Option<&OsString>,
     dry_run: bool,
     out: &mut impl Write,
     report: &mut RunReport,
 ) -> Result<ExitCode, String> {
-    let progress = Progress::start("Reviewing branch...");
-    let initial = branch_review(name, &progress)?;
-    let target = initial.target.clone();
+    let progress = Progress::start("Checking force branch targets...");
+    let names = if let Some(name) = requested {
+        vec![name.to_str().ok_or("invalid branch name")?.to_owned()]
+    } else {
+        crate::branch_snapshot(None, None, &progress)?
+            .into_keys()
+            .collect()
+    };
+    let mut selected = Vec::new();
+    for name in names {
+        match branch_review(&name, &progress) {
+            Ok(initial) => selected.push((name, initial)),
+            Err(error) if requested.is_none() => {
+                writeln!(out, "Retained {name:?}: {error}").map_err(|e| e.to_string())?
+            }
+            Err(error) => return Err(error),
+        }
+    }
     progress.finish();
+    for (name, initial) in selected {
+        let _ = branch(&name, initial, dry_run, out, report)?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn branch(
+    name: &str,
+    initial: BranchReview,
+    dry_run: bool,
+    out: &mut impl Write,
+    report: &mut RunReport,
+) -> Result<ExitCode, String> {
+    let target = initial.target.clone();
     let Target::Branch { oid, .. } = &target else {
         unreachable!()
     };
-    let mut decision = Decision::new(target.clone(), ReasonCode::NotInspected);
-    decision.detail = Some("manual review; automatic inclusion not evaluated".into());
+    let mut decision = Decision::new(target.clone(), ReasonCode::ForceAllowed);
+    decision.detail = Some("explicit force; merge inclusion not required".into());
     report.record(decision);
-    writeln!(out, "Branch {name:?}, HEAD {oid}\nLatest origin/{}: {}\nDeletion scope: local branch ref and its reflog/config only; worktrees and remote branches remain.\nWARNING: unmerged commits (including branch reflog history) may become unreachable and local branch metadata is not backed up. Stop other Git operations before confirming.", initial.remote.0, initial.remote.1).map_err(|e| e.to_string())?;
+    writeln!(out, "Branch {name:?}, HEAD {oid}\nLatest origin/{}: {}\nDeletion scope: local branch ref and its reflog/config only; worktrees and remote branches remain.\nWARNING: unmerged commits (including branch reflog history) may become unreachable and local branch metadata is not backed up. Stop other Git operations while executing.", initial.remote.0, initial.remote.1).map_err(|e| e.to_string())?;
     initial.summary.print(out).map_err(|e| e.to_string())?;
-    if dry_run || !confirm(out)? {
-        writeln!(out, "Nothing deleted.").map_err(|e| e.to_string())?;
+    if dry_run {
+        crate::record_outcome(&mut report.results, &target, Outcome::Candidate);
+        writeln!(out, "Would delete branch.").map_err(|e| e.to_string())?;
         return Ok(ExitCode::SUCCESS);
     }
     let progress = Progress::start("Rechecking selected branch...");
@@ -334,24 +345,4 @@ pub fn directory_identity(path: &std::path::Path) -> Result<(u64, u64), String> 
 #[cfg(not(unix))]
 pub fn directory_identity(_: &std::path::Path) -> Result<(u64, u64), String> {
     Err("individual directory verification unsupported on this platform".into())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn only_explicit_discard_confirms() {
-        for (input, expected) in [
-            ("", false),
-            ("\n", false),
-            ("yes\n", false),
-            ("discard", false),
-            ("discard\n", true),
-        ] {
-            assert_eq!(
-                confirmation(&mut input.as_bytes(), &mut vec![]).unwrap(),
-                expected
-            );
-        }
-    }
 }

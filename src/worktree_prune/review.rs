@@ -1,8 +1,8 @@
 use super::*;
 use std::io::Write;
 
-// Manual review is intentionally separate from verify_commits: a known merge
-// operation/staged index can be discarded by a human, never by automatic prune.
+// Force inspection is separate from normal verification: known merge state
+// and staged index may be discarded only through an explicit force invocation.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct RegistrationReview {
     head: String,
@@ -200,37 +200,70 @@ pub(super) fn review_target(
     ))
 }
 
-pub(super) fn review_registration(name: &str, age: Duration, execute: bool) -> Result<(), String> {
+pub(crate) fn force_registrations(
+    age: Duration,
+    name: Option<&str>,
+    workpath: Option<&Path>,
+    dry_run: bool,
+    out: &mut impl Write,
+    report: &mut crate::RunReport,
+) -> Result<ExitCode, String> {
     let mut initial = inspect(age, true, false)?;
-    let (target, summary) = review_target(&initial, name, age, true)?;
-    let mut out = io::stdout().lock();
-    writeln!(
-        out,
-        "Registration {name:?}, worktree {:?}\n{}",
-        target.workpath,
-        summary.description()
-    )
-    .map_err(|e| e.to_string())?;
-    if let Some(reason) = initial.retained.get(name) {
-        writeln!(out, "Automatic decision: {reason:?}").map_err(|e| e.to_string())?;
+    let mut chosen = BTreeMap::new();
+    for (id, entry) in &initial.registrations {
+        if name.is_some_and(|n| n != id)
+            || workpath.is_some_and(
+                |p| !matches!(&entry.target, crate::Target::Registration { path, .. } if path == p),
+            )
+        {
+            continue;
+        }
+        match review_target(&initial, id, age, true) {
+            Ok((target, summary)) => {
+                writeln!(out, "Registration {id:?}, worktree {:?}\n{}\nWARNING: registration metadata only; staged index, merge progress and unreachable history may be lost.", target.workpath, summary.description()).map_err(|e| e.to_string())?;
+                for oid in &summary.unique {
+                    writeln!(out, "  {oid}").map_err(|e| e.to_string())?;
+                }
+                chosen.insert(id.clone(), (target, summary));
+                let mut decision =
+                    crate::Decision::new(entry.target.clone(), crate::ReasonCode::ForceAllowed);
+                decision.detail =
+                    Some("explicit force; history/index/merge-state loss permitted".into());
+                report.record(decision);
+                if dry_run {
+                    crate::record_outcome(
+                        &mut report.results,
+                        &entry.target,
+                        crate::Outcome::Candidate,
+                    );
+                }
+            }
+            Err(error) if name.is_none() && workpath.is_none() => {
+                writeln!(out, "Retained registration {id:?}: {error}").map_err(|e| e.to_string())?
+            }
+            Err(error) => return Err(error),
+        }
     }
-    for oid in &summary.unique {
-        writeln!(out, "  {oid}").map_err(|e| e.to_string())?;
+    if chosen.is_empty() && (name.is_some() || workpath.is_some()) {
+        return Err("registration is not prunable; retained".into());
     }
-    writeln!(out,"Deletion scope: registration metadata only; worktree directories, branches and other registrations remain.\nWARNING: staged index/merge progress, reflogs and otherwise unreachable commits may be lost; no automatic backup or recovery is provided. Agent usage may be unknown. Stop any related Git/agent operations before confirming.").map_err(|e| e.to_string())?;
-    if !execute || !crate::review::confirm(&mut out)? {
-        writeln!(out, "Nothing pruned.").map_err(|e| e.to_string())?;
-        return Ok(());
+    if dry_run || chosen.is_empty() {
+        return Ok(ExitCode::SUCCESS);
     }
     let current = inspect(age, true, false)?;
-    let (current_target, current_summary) = review_target(&current, name, age, true)?;
-    if initial != current || current_target != target || current_summary != summary {
+    if initial != current {
         return Err("registration or repository changed; nothing pruned".into());
     }
-    // Restrict the already validated snapshot to the exact confirmed registration.
-    initial.candidates = BTreeSet::from([name.into()]);
-    initial.targets = BTreeMap::from([(name.into(), target)]);
-    let workpath = &initial.targets[name].workpath;
+    for (id, expected) in &chosen {
+        if &review_target(&current, id, age, true)? != expected {
+            return Err("registration or repository changed; nothing pruned".into());
+        }
+    }
+    initial.candidates = chosen.keys().cloned().collect();
+    initial.targets = chosen
+        .into_iter()
+        .map(|(id, (target, _))| (id, target))
+        .collect();
     initial.after_list = initial
         .list
         .split_inclusive("\0\0")
@@ -238,14 +271,38 @@ pub(super) fn review_registration(name: &str, age: Duration, execute: bool) -> R
             !record
                 .split('\0')
                 .next()
-                .and_then(|field| field.strip_prefix("worktree "))
-                .is_some_and(|path| Path::new(path) == workpath)
+                .and_then(|f| f.strip_prefix("worktree "))
+                .is_some_and(|path| {
+                    initial
+                        .targets
+                        .values()
+                        .any(|t| t.workpath == Path::new(path))
+                })
         })
         .collect();
-    selective_prune(&initial, age, false, true, &mut BTreeSet::new())?;
+    let mut confirmed = BTreeSet::new();
+    let result = selective_prune(&initial, age, false, true, &mut confirmed);
+    for id in &initial.candidates {
+        let target = &initial.registrations[id].target;
+        crate::record_outcome(
+            &mut report.results,
+            target,
+            if confirmed.contains(id) {
+                crate::Outcome::Deleted
+            } else {
+                crate::Outcome::Failed("force prune stopped; inspect recovery information".into())
+            },
+        );
+    }
+    result?;
     if git(&["worktree", "list", "--porcelain", "-z"])? != initial.after_list {
         return Err("post-prune registration list differs; inspect repository".into());
     }
-    writeln!(out, "Pruned registration {name:?} only.").map_err(|e| e.to_string())?;
-    Ok(())
+    writeln!(
+        out,
+        "Pruned {} registrations; no worktree directories removed.",
+        confirmed.len()
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(ExitCode::SUCCESS)
 }

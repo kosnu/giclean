@@ -51,7 +51,7 @@ Run giclean <command> --help for command usage.
 
 const BRANCHES_HELP: &str = "giclean br — Delete merged local branches
 
-Usage: giclean br [--dry-run] [--interactive | --review-retained NAME] [--explain] [--format text|json]
+Usage: giclean br [--dry-run] [--interactive | --force [NAME]] [--explain] [--format text|json]
 
 Delete local branches merged into origin's latest default branch.
 Includes squash changes when all changed paths match in content and permissions
@@ -61,12 +61,12 @@ merge exactly matches an entire historical integration tree.
 Options:
   --format text|json  Select output format (default: text)
   --interactive  Select individual candidates in a terminal
-  --review-retained NAME  Inspect and explicitly discard one local branch
+  --force [NAME]  Force eligible local branch deletion; optionally specify one
   --dry-run   Show deletion candidates only
   --explain   Explain decisions, including kept branches
   -h, --help  Show help
 
-Automatic cleanup runs by default; use --dry-run to preview. Interactive and individual review require confirmation.
+Automatic cleanup runs by default; use --dry-run to preview. Interactive selection requires confirmation; force does not.
 Use --dry-run --explain to preview with reasons.
 Does not fetch automatically. GitHub CLI is not required.
 ";
@@ -280,7 +280,7 @@ enum OutputFormat {
 enum Invocation {
     Automatic,
     Interactive,
-    Review,
+    Force,
 }
 
 fn set_dry_run(dry_run: &mut bool) -> Result<(), String> {

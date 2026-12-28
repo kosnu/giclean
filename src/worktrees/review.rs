@@ -124,8 +124,88 @@ fn review_snapshot(
     })
 }
 
-pub(crate) fn review_retained(
-    requested: &Path,
+pub(crate) fn force(
+    requested: Option<&Path>,
+    age: Duration,
+    include_detached: bool,
+    ignored_policy: &IgnoredPolicy,
+    mode: (bool, bool),
+    out: &mut impl Write,
+    report: &mut RunReport,
+) -> Result<ExitCode, String> {
+    let (combined, dry_run) = mode;
+    let progress = Progress::start("Checking force worktree targets...");
+    let trees = snapshot(include_detached, &progress)?;
+    let requested = requested
+        .map(|path| {
+            if path.is_absolute() {
+                Ok(path.to_owned())
+            } else {
+                std::env::current_dir()
+                    .map(|cwd| cwd.join(path))
+                    .map_err(|e| e.to_string())
+            }
+        })
+        .transpose()?;
+    let mut selected = Vec::new();
+    let mut stale_selected = false;
+    for tree in &trees {
+        if requested.as_ref().is_some_and(|path| {
+            path != &tree.path
+                && !fs::canonicalize(path)
+                    .ok()
+                    .zip(fs::canonicalize(&tree.path).ok())
+                    .is_some_and(|(a, b)| a == b)
+        }) {
+            continue;
+        }
+        if tree.protections.contains(&ReasonCode::PrunableWorktree) {
+            if requested.is_some() {
+                stale_selected = true;
+            }
+            continue;
+        }
+        match review_snapshot(&tree.path, age, include_detached, ignored_policy, &progress) {
+            Ok(initial) => selected.push(initial),
+            Err(error) if requested.is_none() => {
+                writeln!(out, "Retained {:?}: {error}", tree.path).map_err(|e| e.to_string())?
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    progress.finish();
+    if requested.is_some() && selected.is_empty() && !stale_selected {
+        return Err("worktree not registered; retained".into());
+    }
+    if stale_selected && !combined {
+        return Err("stale registration excluded by --existing-only".into());
+    }
+    if combined && (requested.is_none() || stale_selected) {
+        let _ = crate::worktree_prune::force_registrations(
+            age,
+            None,
+            requested.as_deref(),
+            dry_run,
+            out,
+            report,
+        )?;
+    }
+    for initial in selected {
+        let _ = force_one(
+            initial,
+            age,
+            include_detached,
+            ignored_policy,
+            dry_run,
+            out,
+            report,
+        )?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn force_one(
+    initial: ReviewSnapshot,
     age: Duration,
     include_detached: bool,
     ignored_policy: &IgnoredPolicy,
@@ -133,9 +213,6 @@ pub(crate) fn review_retained(
     out: &mut impl Write,
     report: &mut RunReport,
 ) -> Result<ExitCode, String> {
-    let progress = Progress::start("Reviewing selected worktree...");
-    let initial = review_snapshot(requested, age, include_detached, ignored_policy, &progress)?;
-    progress.finish();
     let target = Target::Worktree {
         path: initial.tree.path.clone(),
         branch: initial.tree.branch.clone(),
@@ -144,7 +221,7 @@ pub(crate) fn review_retained(
     let reason = if initial.agent.as_deref() == Some("codex: no_reference") {
         ReasonCode::InactiveMerged
     } else {
-        ReasonCode::AgentUnknown
+        ReasonCode::ForceAllowed
     };
     let mut decision = Decision::new(target.clone(), reason);
     decision.detail = initial.agent.clone();
@@ -153,12 +230,19 @@ pub(crate) fn review_retained(
     report.record(decision);
     writeln!(out, "Worktree {:?}, branch {:?}, HEAD {}\nLatest origin/{}: {}\nVerified merge and age; Git safety checks passed. Agent observation: {}\nDeletion scope: worktree directory and its registration; branch and remote remain.\nWARNING: agent usage may be unknown; confirm no session/process needs this directory. Permitted ignored files are also removed; unreferenced detached commits may become unreachable.", initial.tree.path, initial.tree.branch, initial.tree.oid, initial.remote.0, initial.remote.1, initial.agent.as_deref().unwrap_or("not verified")).map_err(|e| e.to_string())?;
     initial.summary.print(out).map_err(|e| e.to_string())?;
-    if dry_run || !crate::review::confirm(out)? {
-        writeln!(out, "Nothing deleted.").map_err(|e| e.to_string())?;
+    if dry_run {
+        record_outcome(&mut report.results, &target, Outcome::Candidate);
+        writeln!(out, "Would delete worktree.").map_err(|e| e.to_string())?;
         return Ok(ExitCode::SUCCESS);
     }
     let progress = Progress::start("Rechecking selected worktree...");
-    let latest = review_snapshot(requested, age, include_detached, ignored_policy, &progress)?;
+    let latest = review_snapshot(
+        &initial.root,
+        age,
+        include_detached,
+        ignored_policy,
+        &progress,
+    )?;
     if latest != initial {
         return Err("worktree or verification state changed; nothing deleted".into());
     }

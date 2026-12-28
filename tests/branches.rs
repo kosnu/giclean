@@ -2892,12 +2892,9 @@ fn virtual_merge_retains_conflicting_or_discarded_changes() {
     }
 }
 
-include!("manual_review.rs.inc");
-
-#[cfg(unix)]
 #[test]
-fn individual_branch_review_does_not_relax_ordinary_cleanup_or_delete_unselected() {
-    for case in ["discard", "no", "EOF", "changed"] {
+fn force_branch_preview_and_exact_or_bulk_deletion() {
+    for bulk in [false, true] {
         let repo = Repo::new();
         repo.git(&["switch", "-c", "topic"]);
         fs::write(repo.work.join("secret-name"), "PRIVATE_MARKER").unwrap();
@@ -2905,10 +2902,17 @@ fn individual_branch_review_does_not_relax_ordinary_cleanup_or_delete_unselected
         repo.git(&["commit", "-m", "PRIVATE_MESSAGE"]);
         let tip = repo.git(&["rev-parse", "HEAD"]);
         repo.git(&["branch", "other"]);
+        repo.git(&["branch", "production"]);
         repo.git(&["switch", "main"]);
         assert_success(&repo.run(&["br"]));
         assert!(repo.exists("topic") && repo.exists("other"));
-        let preview = repo.run(&["br", "--review-retained", "topic", "--dry-run"]);
+        let mut args = vec!["br", "--force"];
+        if !bulk {
+            args.push("topic");
+        }
+        let mut preview_args = args.clone();
+        preview_args.push("--dry-run");
+        let preview = repo.run(&preview_args);
         assert_success(&preview);
         let summary = text(&preview.stdout);
         assert!(
@@ -2918,37 +2922,16 @@ fn individual_branch_review_does_not_relax_ordinary_cleanup_or_delete_unselected
         for secret in ["secret-name", "PRIVATE_MARKER", "PRIVATE_MESSAGE"] {
             assert!(!summary.contains(secret));
         }
-        assert!(
-            !repo
-                .run(&["br", "--review-retained", "topic"])
-                .status
-                .success()
-        );
-        let response = if case == "changed" { "discard" } else { case };
-        let mutation = if case == "changed" {
-            "git branch -f topic main"
-        } else {
-            ""
-        };
-        let output = manual_interactive(
-            &repo.cli(),
-            &["br", "--review-retained", "topic"],
-            mutation,
-            response,
-        );
-        assert_eq!(
-            output.status.success(),
-            case != "changed",
-            "{}",
-            text(&output.stdout)
-        );
-        assert_eq!(repo.exists("topic"), case != "discard");
-        assert!(repo.exists("other") && repo.exists("main"));
+        assert!(repo.exists("topic") && repo.exists("other"));
+        assert_success(&repo.run(&args));
+        assert!(!repo.exists("topic"));
+        assert_eq!(repo.exists("other"), !bulk);
+        assert!(repo.exists("main") && repo.exists("production"));
     }
 }
 
 #[test]
-fn individual_branch_review_protects_checked_out_and_named_branches() {
+fn force_branch_protects_checked_out_and_named_branches() {
     let repo = Repo::new();
     repo.git(&["branch", "production"]);
     repo.git(&["branch", "used"]);
@@ -2956,7 +2939,7 @@ fn individual_branch_review_protects_checked_out_and_named_branches() {
     for branch in ["main", "production", "used"] {
         assert!(
             !repo
-                .run(&["br", "--review-retained", branch, "--dry-run"])
+                .run(&["br", "--force", branch, "--dry-run"])
                 .status
                 .success()
         );

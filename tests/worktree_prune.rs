@@ -1412,12 +1412,10 @@ fn squash_history_loss_recheck_refuses_changed_remote_default() {
     assert!(r.exists("squash"));
 }
 
-include!("manual_review.rs.inc");
-
 #[cfg(unix)]
 #[test]
-fn individual_prune_reviews_merge_index_and_removes_only_confirmed_registration() {
-    for case in ["discard", "cancel", "changed"] {
+fn force_prune_removes_merge_index_and_only_selected_registration() {
+    for bulk in [false, true] {
         let r = Repo::new();
         fs::write(r.0.join("conflict"), "base\n").unwrap();
         r.git(&["add", "conflict"]);
@@ -1468,33 +1466,44 @@ fn individual_prune_reviews_merge_index_and_removes_only_confirmed_registration(
             .env_remove("CODEX_HOME")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1");
-        let args = ["wt", "prune", "-d", "3", "--review-retained", "target"];
-        assert!(!command.args(args).output().unwrap().status.success());
-        // manual_interactive takes the executable/env, not preloaded arguments.
-        let mutation = if case == "changed" {
-            "printf changed > .git/worktrees/target/MERGE_MSG"
-        } else {
-            ""
-        };
-        let output = manual_interactive(
-            &command,
-            &args,
-            mutation,
-            if case == "cancel" { "no" } else { "discard" },
+        let mut args = vec!["wt", "prune", "-d", "3", "--force"];
+        if !bulk {
+            args.push("target");
+        }
+        // Use a fresh command for preview so the execution is noninteractive.
+        let output = cli(
+            &r,
+            &args
+                .iter()
+                .copied()
+                .chain(["--dry-run"])
+                .collect::<Vec<_>>(),
         );
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(r.exists("target") && r.exists("other"));
+        let output = command.args(args).output().unwrap();
         let text = String::from_utf8_lossy(&output.stdout);
-        assert_eq!(output.status.success(), case != "changed", "{text}");
+        assert!(
+            output.status.success(),
+            "{} {}",
+            text,
+            String::from_utf8_lossy(&output.stderr)
+        );
         assert!(!text.contains("PRIVATE_MARKER"));
         assert!(text.contains("registration metadata only"), "{text}");
-        assert_eq!(r.exists("target"), case != "discard");
-        assert!(r.exists("other"));
+        assert!(!r.exists("target"));
+        assert_eq!(r.exists("other"), !bulk);
         assert_eq!(r.git_result(&["show-ref"]), before);
         assert_eq!(fs::read_to_string(r.0.join("target/keep")).unwrap(), "keep");
     }
 }
 
 #[test]
-fn individual_prune_keeps_live_locked_recent_and_unverifiable_registrations() {
+fn force_prune_keeps_live_locked_recent_and_unverifiable_registrations() {
     let r = Repo::new();
     r.git(&["worktree", "add", "--detach", "live"]);
     r.git(&["worktree", "add", "--detach", "locked"]);
@@ -1505,7 +1514,7 @@ fn individual_prune_keeps_live_locked_recent_and_unverifiable_registrations() {
     r.stale("unverifiable", false);
     fs::remove_file(r.0.join(".git/worktrees/unverifiable/index")).unwrap();
     for name in ["live", "locked", "recent", "unverifiable", "../recent"] {
-        let output = r.run(&["-d", "3", "--dry-run", "--review-retained", name]);
+        let output = r.run(&["-d", "3", "--dry-run", "--force", name]);
         assert!(
             !output.status.success(),
             "{name}: {}",

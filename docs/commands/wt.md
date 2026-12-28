@@ -16,7 +16,7 @@ giclean wt -h 12 --dry-run            # 待機時間を12時間に指定
 
 消失登録だけなら [`wt prune`](wt-prune.md)、実体だけなら `--existing-only`。既定で実行、`--dry-run` は確認のみです（旧 `--execute` は廃止）。
 
-両方の候補を事前検査し、消失登録、実体の順に再検査・削除します。安全な対象だけ処理し、構造的な検査失敗で中止します。個別操作は `wt --interactive` / `wt --review-retained`（実体）、`wt prune --review-retained`（登録）です。
+両方の候補を事前検査し、消失登録、実体の順に再検査・削除します。安全な対象だけ処理し、構造的な検査失敗で中止します。個別操作は `wt --interactive`（実体）、`wt --force PATH`（実体・登録）、`wt prune --force NAME`（登録）です。
 
 ## 実体のある worktree の条件
 
@@ -46,7 +46,7 @@ giclean wt -h 12 --dry-run            # 待機時間を12時間に指定
 | `--allow-squash-history-loss` | 消失登録のみに適用する[明示許可](wt-prune.md#squash-で取り込まれた消失登録を整理する) |
 | `--explain` | 候補・保持の理由、確認できた時刻、実行結果を表示。単独では削除を止めない |
 | `--interactive` | 端末上で番号をスペース区切りで選択。空入力・`q`・EOF・確認の拒否でキャンセル |
-| `--review-retained PATH` | 保留 worktree をパス指定で個別確認。エージェント利用状況の不明だけを明示的に許可 |
+| `--force [PATH]` | エージェント利用状況の不明と消失登録の履歴損失を許可。パス指定で一件に限定 |
 | `--include-detached` | 対応 PR の先端またはマージ結果と HEAD が完全一致する detached worktree も検査 |
 | `--no-include-detached` | 設定の `include-detached` を今回だけ無効化 |
 | `--allow-ignored <path>` | 削除してよい ignored ファイルの worktree 相対パス。繰り返し指定可能 |
@@ -57,18 +57,19 @@ giclean wt -h 12 --dry-run            # 待機時間を12時間に指定
 
 `--interactive` は `--dry-run`・JSON 出力・パイプと併用できません。選択や追加オプションは、取り込み確認・待機時間・その他の保護を解除しません。
 
-### 保留 worktree の利用状況を個別に判断する
+### 強制削除
 
 ```sh
-giclean wt -d 3 --review-retained /path/to/worktree --dry-run
-giclean wt -d 3 --review-retained /path/to/worktree
+giclean wt -d 3 --force /path/to/worktree --dry-run
+giclean wt -d 3 --force /path/to/worktree
+giclean wt --force
 ```
 
-先端・ブランチ・最新 origin との差分、エージェント観測状態、削除範囲を表示します。利用状況が不明でも本人が未使用と判断できる場合に限り、端末で `discard` と入力して対象だけを削除できます。
+先端・ブランチ・最新 origin との差分、エージェント観測状態、削除範囲を表示します。確認なしで対象を削除します。待機時間は指定または設定の値を使用し、どちらもなければ待機しません。
 
-- 解除できるのはエージェントの判定不明だけ。利用中の参照や他の Git・PR・待機期間・ローカル変更の保護は維持します。
-- 確認前後に照合し、状態変化で中止。ディレクトリと登録（許可済み ignored を含む）が消え、ブランチは残ります。
-- 非対話・EOF・取消では削除しません。JSON・`--interactive`・batch と併用不可。
+- 実体で解除できるのはエージェントの判定不明だけ。消失登録は [force prune](wt-prune.md#強制削除) と同じ条件。利用中の参照や他の Git・PR・待機期間・ローカル変更の保護は維持します。
+- 削除前に再照合し、状態変化で中止。ディレクトリと登録（許可済み ignored を含む）が消え、ブランチは残ります。
+- `--interactive`・batch・`--allow-squash-history-loss` と併用不可。
 
 `--explain` では保持理由に加え、安全に確認できた別の保持条件や、検査できなかった項目も表示します。
 

@@ -9,14 +9,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 mod ignored;
 mod review;
 pub(crate) use ignored::{Policy as IgnoredPolicy, relative_path as ignored_relative_path};
-pub(crate) use review::review_retained;
+pub(crate) use review::force;
 
 use crate::decision::{Decision, Outcome, ReasonCode, RunReport, Target, record_outcome};
 use crate::{Action, git, git_command_text, git_text, progress::Progress, valid_oid};
 
 pub const HELP: &str = "giclean wt — Clean worktrees and stale registrations
 
-Usage: giclean wt (-d <days> | -h <hours>) [--dry-run] [--interactive | --review-retained PATH] [--existing-only] [--explain] [--include-detached] [--format text|json]
+Usage: giclean wt (-d <days> | -h <hours>) [--dry-run] [--interactive | --force [PATH]] [--existing-only] [--explain] [--include-detached] [--format text|json]
                   [--allow-ignored <path>]... [--allow-ignored-if-same-as-main <path>]... [--no-ignored-policy]
 
 Subcommands:
@@ -28,7 +28,7 @@ Options:
   -h, --hours <hours>  Wait this many hours after merge or later activity
   --format text|json  Select output format (default: text)
   --interactive       Select individual candidates in a terminal
-  --review-retained PATH  Inspect one worktree; explicitly override unknown agent usage
+  --force [PATH]      Override unknown agent usage and force stale registrations; optional exact path
   --dry-run           Preview existing worktrees and stale registrations
   --existing-only     Restrict preview/execution to existing worktrees
   --allow-squash-history-loss  Explicitly permit verified squash history loss for stale registrations
@@ -42,11 +42,12 @@ Options:
   --no-include-detached  Override configured detached inclusion
   --help              Show help (-h means hours for wt)
 
-Requires a GitHub origin and authenticated GitHub CLI (gh).
+Live cleanup requires a GitHub origin and authenticated GitHub CLI (gh).
 Uses PR merge time, verifies inclusion with Git, and keeps branches.
 Protects main/current/locked worktrees and worktrees with local files or changes.
 Automatic cleanup runs by default; use --dry-run to preview. Both scopes are the default.
-Use --existing-only for live worktrees only. Interactive and individual review remain existing-only.
+Use --existing-only for live worktrees only. Interactive remains existing-only; force optionally selects one path.
+Force uses the configured or explicit age, defaulting to no wait.
 Reads ignored rules from the standard giclean config.toml if present.
 Use --dry-run --explain to preview with reasons.
 Does not fetch automatically.
@@ -127,12 +128,14 @@ pub(crate) fn parse_args(
         }
         age = Some(parse_age(args.next().map(OsString::as_os_str), unit)?);
     }
-    let age = age.ok_or("specify --days or --hours")?;
+    let age = age
+        .or((invocation == crate::Invocation::Force).then_some(Duration::ZERO))
+        .ok_or("specify --days or --hours")?;
     let mut ignored_policy = ignored_policy.unwrap_or(config_policy);
     ignored_policy.add_regenerable(allow_ignored);
     ignored_policy.add_same_as_main(allow_same_as_main);
     let dry_run = crate::resolve_cleanup_mode(dry_run, invocation)?;
-    let combined = invocation == crate::Invocation::Automatic && !existing_only;
+    let combined = invocation != crate::Invocation::Interactive && !existing_only;
     if allow_squash && !combined {
         return Err("--allow-squash-history-loss requires combined wt cleanup".into());
     }

@@ -150,7 +150,6 @@ impl Config {
                         | "--format"
                         | "--allow-ignored"
                         | "--allow-ignored-if-same-as-main"
-                        | "--review-retained"
                 )
             ) || (wt
                 && matches!(args[i].to_str(), Some("--days" | "--hours" | "-d" | "-h")));
@@ -179,10 +178,6 @@ impl Config {
                 }
                 Some("--format") => {
                     format = true;
-                    i += 1;
-                }
-                Some("--review-retained") => {
-                    text_only = true;
                     i += 1;
                 }
                 Some("--interactive") => text_only = true,
@@ -459,21 +454,14 @@ same-as-main = [".env"]"#,
         assert_eq!(
             apply(
                 "format=json",
-                &[
-                    "wt",
-                    "--allow-ignored",
-                    "--review-retained",
-                    "-d",
-                    "3",
-                    "--dry-run"
-                ]
+                &["wt", "--allow-ignored", "--force", "-d", "3", "--dry-run"]
             ),
             [
                 "wt",
                 "--format",
                 "json",
                 "--allow-ignored",
-                "--review-retained",
+                "--force",
                 "-d",
                 "3",
                 "--dry-run"
@@ -482,22 +470,6 @@ same-as-main = [".env"]"#,
         );
         for args in [
             &["br", "--interactive"][..],
-            &[
-                "wt",
-                "--review-retained",
-                "--format",
-                "-d",
-                "3",
-                "--dry-run",
-            ],
-            &[
-                "wt-prune",
-                "--review-retained",
-                "name",
-                "-d",
-                "3",
-                "--dry-run",
-            ],
             &["br", "--dry-run", "--format", "text"],
             &["br", "--help"],
             &["repos", "-h"],

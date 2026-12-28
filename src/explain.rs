@@ -49,6 +49,7 @@ fn reason_text(reason: ReasonCode) -> &'static str {
         ReasonCode::NotInspected => "inspection was not completed; deletion was not authorized",
         ReasonCode::InspectionFailed => "inspection failed; deletion was not authorized",
         ReasonCode::AgentActive => "agent has a live worktree reference",
+        ReasonCode::ForceAllowed => "explicit force permits deletion",
         ReasonCode::AgentUnknown => "agent usage could not be ruled out safely",
     }
 }
