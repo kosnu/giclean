@@ -13,15 +13,13 @@ giclean wt prune -d 7 --dry-run --format json
 
 ## 出力と終了状態
 
-有効な cleanup コマンドでは、stdout に UTF-8 の JSON object を1個と末尾の改行だけ出力します。候補がない場合も同じ形式です。進捗・Git の診断・致命的エラーの説明は stderr に出ます。実行中に失敗しても、それまで収集した判定と実行結果を含む JSON を出力します。stdout 自体の書き込み失敗、プロセスの強制終了などでは完全な出力は保証できません。
+stdout は UTF-8 JSON object 1個と改行のみ。候補なし・途中失敗でも収集済みの結果を返します。進捗・診断は stderr へ。強制終了や出力先の書き込み失敗では完全な JSON を保証しません。
 
-- 終了コード `0`: 完了。削除対象なし・dry-run も含みます。
-- 終了コード `1`: 照会・再検査の失敗、削除失敗、出力失敗など。
-- 終了コード `2`: 不正な引数。stdout は空で、stderr に説明を出します。
+- `0`: 正常（候補なし・dry-run 含む）。
+- `1`: 照会・再検査・削除・出力などの失敗。
+- `2`: 引数不正（stdout は空、stderr に説明）。
 
-`--format` は上記の各コマンドのオプションで、値は `text` / `json` のみです。重複指定・値の省略はエラーです。`--format json` と help の組み合わせも引数エラーです。help は `giclean br --help` / `giclean wt --help` で確認してください。グローバルな `--help` / `--version` は従来通りテキストです。
-
-[機械可読スキーマ](json-schema-v1.json) も参照できます。
+format の値は text / json のみ。重複・値なし・明示 JSON と help の併用はエラーです。グローバル help / version はテキスト。[機械可読スキーマ](json-schema-v1.json)も参照してください。
 
 ## スキーマ
 
@@ -63,9 +61,9 @@ OID は Git の object format に従います（長さを SHA-1 に固定しな�
 
 ## 判定と実行結果の読み方
 
-`deletable` は観測時点の適格性であり、削除成功ではありません。削除成功は `executions[].outcome == "deleted"` で確認します。dry-run は `candidate` を報告し、削除しません。再検査で状態が変われば最後の判定は更新されます。途中の fatal error により全対象の判定や実行結果が揃わない場合があります。配列に対象がないことを削除成功と解釈しないでください。
+削除成功は `executions[].outcome == "deleted"` で確認します。`deletable` は観測時点の適格性、`candidate` は dry-run の候補です。再検査で判定は更新され、途中中断で配列が不完全になることがあります。不在を成功と解釈しないでください。
 
-個別削除に失敗して他の削除を継続した場合、`success` は `false` になり、成功・失敗の両方を `executions` に残します。この場合、処理全体の中断がなければ `error` は `null` です。一括参照削除後に設定の後片付けが失敗した場合も `failed` になり得ます。`failed` は「変更がなかった」を意味しません。
+部分失敗は `success: false` として全結果を保持し、処理全体の中断がなければ `error: null`。参照削除後の設定処理にも失敗し得るため、`failed` は未変更を意味しません。
 
 ## reason code
 
@@ -81,7 +79,12 @@ OID は Git の object format に従います（長さを SHA-1 に固定しな�
 
 ## batch の JSON
 
-`giclean batch wt -d 3 --dry-run --format json` および `giclean batch br --dry-run --format json` は `schema_version: 1`、`command: "batch wt"` または `"batch br"`、`dry_run`、`success`、`repositories`、`summary` を持つ JSON object を1個出力します。`repositories[]` は `path`、`outcome` (`succeeded` / `failed` / `skipped`)、`report` を持ちます。`report` は上記の `wt` または `br` の JSON object または起動・再確認失敗やスキップ時の `null` です。`summary` は `succeeded`、`failed`、`skipped`、`discovery_errors` の件数です。各対象の理由は `report.decisions`、実行結果は `report.executions` を参照してください。`wt` と `batch wt` は既定で実体と登録の判定を含みます。実体の型だけを処理するクライアントは両方のコマンドで `--existing-only` を指定できます。
+`batch br` / `batch wt` は `schema_version: 1`、`command`（コマンド名）、`dry_run`、`success`、`repositories`、`summary` を持ちます。
+
+- `repositories[]`: `path`、`outcome`（succeeded / failed / skipped）、`report`（単体 br / wt の JSON。起動・再確認失敗・スキップ時は null）。
+- `summary`: succeeded、failed、skipped、discovery_errors の件数。
+
+個別判定・結果は `report.decisions` / `report.executions` を参照。wt と batch wt は実体と登録を含み、`--existing-only` で実体だけに限定できます。
 
 ## repos の JSON
 

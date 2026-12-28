@@ -14,11 +14,9 @@ giclean wt -h 12 --dry-run            # 待機時間を12時間に指定
 
 ## 登録だけを整理する
 
-作業フォルダを削除せず、消失した worktree の古い登録だけを整理するには、サブコマンド [`giclean wt prune`](wt-prune.md) を使います。通常の `wt` は確認時も実行時も両方の対象を扱い、登録だけの処理には `wt prune` を使用します。
+消失登録だけなら [`wt prune`](wt-prune.md)、実体だけなら `--existing-only`。既定で実行、`--dry-run` は確認のみです（旧 `--execute` は廃止）。
 
-**破壊的変更:** 非対話の `wt` は既定で実行します。旧 `--execute` は廃止しました。旧 `wt -d 3` の実体のみの対象範囲を維持するには `wt -d 3 --existing-only` を使います。単体と batch で既定の対象範囲を統一し、両方とも実体と消失登録を扱います。実体のみをプレビューするには `--existing-only --dry-run` を使います。`--interactive` と `--review-retained` は従来の個別操作のままで、登録個別確認は `wt prune --review-retained` とします。
-
-統合実行では両方の候補を事前に検査し、消失登録を選択的に隔離・再検査して整理した後、事前に選んだ実体ありの worktree だけを再検査して削除します。安全確認できない対象は保持し、別の安全な対象を整理します。構造的な検査失敗で処理を停止し、後半の処理失敗時も既に削除したものは戻しません。
+両方の候補を事前検査し、消失登録、実体の順に再検査・削除します。安全な対象だけ処理し、構造的な検査失敗で中止します。個別操作は `wt --interactive` / `wt --review-retained`（実体）、`wt prune --review-retained`（登録）です。
 
 ## 実体のある worktree の条件
 
@@ -34,7 +32,7 @@ giclean wt -h 12 --dry-run            # 待機時間を12時間に指定
 - `assume-unchanged` / `skip-worktree` が設定されたファイル、進行中の Git 操作やロックがあるもの。
 - 更新時刻が未来のもの、検査中に状態が変わったもの、エージェントの利用状況を安全に確認できないもの。
 
-Codex の利用状況を worktree ごとに観測し、利用中・判定不能なら保持します。参照なしの場合も従来の Git 条件が必要です。 詳しくは [Codex 保護](../agents/codex.md)を参照してください。
+[Codex の利用状況](../agents/codex.md)も worktree 単位で検査します。
 
 読み取りだけの利用や未保存の編集は更新として検出できません。別プロセスが使用・書き込み中の worktree では実行しないでください。確実に残すには `git worktree lock` を使います。
 
@@ -66,7 +64,11 @@ giclean wt -d 3 --review-retained /path/to/worktree --dry-run
 giclean wt -d 3 --review-retained /path/to/worktree
 ```
 
-先端・ブランチ・最新 origin に対するコミットと差分件数、エージェントの観測状態、削除範囲を表示します。エージェントの判定が不明でも、本人が使用していないと判断できる場合に限り、端末で `discard` と入力してその worktree だけを削除できます。取得できた利用中の参照、主・現在・ロック済み、保護ブランチ、未確認の取り込み、待機期間、変更や Git 操作・不明な index などの保護は解除しません。確認の前後に状態を照合し、変更があれば中止します。worktree ディレクトリと登録（許可済み ignored ファイルを含む）が消え、ブランチは残ります。非対話環境、EOF、取消では削除しません。JSON・`--interactive`・`batch` との併用はできません。
+先端・ブランチ・最新 origin との差分、エージェント観測状態、削除範囲を表示します。利用状況が不明でも本人が未使用と判断できる場合に限り、端末で `discard` と入力して対象だけを削除できます。
+
+- 解除できるのはエージェントの判定不明だけ。利用中の参照や他の Git・PR・待機期間・ローカル変更の保護は維持します。
+- 確認前後に照合し、状態変化で中止。ディレクトリと登録（許可済み ignored を含む）が消え、ブランチは残ります。
+- 非対話・EOF・取消では削除しません。JSON・`--interactive`・batch と併用不可。
 
 `--explain` では保持理由に加え、安全に確認できた別の保持条件や、検査できなかった項目も表示します。
 
@@ -76,34 +78,19 @@ giclean wt -d 3 --review-retained /path/to/worktree
 giclean wt -d 3 --allow-ignored node_modules --dry-run --explain
 ```
 
-指定したディレクトリ内の ignored ファイルはすべて削除してよい、という指定です。**再生成できる内容だけに限定し、個人データを含む広いパスは指定しないでください。** 未追跡ファイル、許可外の ignored ファイル、入れ子の Git リポジトリや検査できない内容があれば残します。symlink 経由の指定も許可しません。
+**再生成可能なパスか、主 worktree に同一コピーがあるファイルだけを許可してください。** 単体の `wt` は [設定ファイル](../configuration.md) の `[ignored]` を自動適用します。batch は `--use-ignored-policy` が必要です。
 
-繰り返し使う許可は、[標準の設定ファイル](../configuration.md) `~/.config/giclean/config.toml` に保存できます。単体の `wt` では自動的に読み込みます。
+- `regenerable` / `--allow-ignored`: 指定パスと配下の ignored ファイルを許可。
+- `same-as-main` / `--allow-ignored-if-same-as-main`: 主 worktree の同じ相対パスにある通常ファイルとバイト単位で一致するものだけ許可。欠落・不一致・読取不能・symlink 経由は保持。
+- CLI は設定に追加し、両条件が重なる場合は完全一致を優先。`--no-ignored-policy` は設定分だけ無効化。
 
-```toml
-[ignored]
-regenerable = ["node_modules", "apps/web/node_modules"]
-same-as-main = [".env", "apps/web/.env.local"]
-```
+相対パスに `.` / `..` / `.git`、glob、変数展開は使えません。不正な設定は処理前にエラー。未追跡・追跡済みの変更、許可外の内容、入れ子の Git リポジトリ、検査不能な内容は保護します。許可済みディレクトリ内の symlink 自体は削除され得ますが、リンク先はたどりません。
 
-```sh
-giclean wt -d 3 --dry-run --explain
-# 今回だけ別の設定を使う
-giclean --config other.toml wt -d 3 --dry-run --explain
-```
-
-- `regenerable` は `--allow-ignored` と同じく、指定した相対パスとその配下の ignored 内容を許可します。
-- `same-as-main` はファイル単位です。Git の主 worktree（現在の worktree とは限りません）の同じ相対パスに通常ファイルがあり、バイト単位で内容が一致するものだけを許可します。欠落、不一致、読取不能、symlink を経由するパスは保持します。`.env` 等を既定では許可しません。
-- `--allow-ignored` は `regenerable` への追加です。`--allow-ignored-if-same-as-main` は `same-as-main` への追加です。同じファイルが両方の指定に含まれても `same-as-main` の一致条件を優先します。未追跡・追跡済みの変更、入れ子の Git リポジトリ、許可外の内容は保護します。生成物の配下にある symlink 自体は従来と同じく許可され得ますが、リンク先には入りません。
-- TOML の配列に相対パスを指定します（`. / .. / .git` を含めない）。glob・変数展開はありません。不正な設定は検査・削除前にエラーにします。
-- 標準の許可はすべての単体の `wt` に適用されます。リポジトリ内の設定は自動探索しません。`--config` は標準の設定全体を置き換え、`--no-ignored-policy` は ignored 許可のみ無効化します。
-- `--dry-run --explain` または JSON の補足診断で許可の照合結果・保持理由を確認できます。ファイル内容は出力しません。候補表示・削除直前に再検査し、同一コピーは他の検査の終了後にも再比較します。並行変更と削除を完全に原子的にはできないため、他の処理と並行実行しないでください。
-
-`--include-detached` と併用できますが、`batch wt` は標準の許可リストを自動適用せず、明示的な `--use-ignored-policy` で適用します。CLI の両方の許可オプションも使えます。削除済みの ignored ファイルは履歴から復元できません。[復旧の限界](../audit-history.md#復旧可能な範囲)を確認してください。
+候補表示・削除直前に照合し、同一コピーは他の検査後にも再比較します。`--dry-run --explain` または JSON で確認できます（ファイル内容は出力しません）。`--include-detached` と併用可。削除済みの ignored ファイルは [復元できません](../audit-history.md#復旧可能な範囲)。
 
 ## 出力と失敗時の動作
 
-通常の出力は `candidate: <path>`（候補）、`<path>: deleted`（削除成功）、`<path>: failed (<reason>)`（失敗）です。理由や診断は英語です。`--explain` なしで対象がなければ、結果は出力しません。
+出力は [br と同じ形式](br.md#オプションと出力)です（ブランチ名の代わりにパス）。
 
 - dry-run でも GitHub・リモート照会を行います。認証・照会・初期検査に失敗した場合は削除を始めません。
 - 自動 fetch はしません。最新コミットが未取得と案内されたら、`git fetch origin` 後に再確認してください。
@@ -112,4 +99,4 @@ giclean --config other.toml wt -d 3 --dry-run --explain
 
 終了コードは正常・対象なしが `0`、照会・検査・削除などの失敗が `1`、引数不正が `2` です。進捗と診断は標準エラー、結果は標準出力に出ます。
 
-実行履歴を残したい場合は [実行履歴](../audit-history.md)を参照してください。既定では保存しません。
+[実行履歴](../audit-history.md)は任意です。
