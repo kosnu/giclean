@@ -620,3 +620,171 @@ fn batch_ignored_policy_requires_opt_in_and_preserves_same_as_main() {
         );
     }
 }
+
+fn repository_ignore_fixture() -> (Repo, PathBuf, PathBuf) {
+    let repo = Repo::wt();
+    fs::write(
+        repo.work.join(".gitignore"),
+        "cache/\n*.tmp\n!.env.tmp\n.env\n",
+    )
+    .unwrap();
+    fs::create_dir(repo.work.join("app")).unwrap();
+    fs::write(
+        repo.work.join("app/.gitignore"),
+        "*.generated\n!keep.generated\n",
+    )
+    .unwrap();
+    repo.git(&["add", "--", ".gitignore", "app/.gitignore"]);
+    repo.git(&["commit", "-m", "ignore rules"]);
+    let (tip, merged, tree) = repo.topic("topic", Some("ff"));
+    repo.pr(&tip, "topic", &merged, old_time());
+    fs::write(repo.work.join(".git/info/exclude"), "local/\n").unwrap();
+    fs::create_dir_all(tree.join("cache/generated")).unwrap();
+    fs::write(tree.join("cache/generated/output"), "generated").unwrap();
+    fs::write(tree.join("app/output.generated"), "generated").unwrap();
+    fs::write(tree.join(".env"), "same").unwrap();
+    fs::write(repo.work.join(".env"), "same").unwrap();
+    fs::create_dir(tree.join("local")).unwrap();
+    fs::write(tree.join("local/generated"), "explicit").unwrap();
+    repo.age_tree(&tree);
+    let config = policy(
+        &repo,
+        &format!(
+            "[ignored]\nregenerable = ['local']\n[repositories.{:?}.ignored]\nuse-gitignore = true\nsame-as-main = ['.env']\nexclude = ['cache/secret', '.env.production']\n",
+            repo.work
+        ),
+    );
+    (repo, tree, config)
+}
+
+#[test]
+fn repository_ignored_policy_applies_to_all_worktrees_and_batch_only_on_opt_in() {
+    let (repo, tree, config) = repository_ignore_fixture();
+    let (tip, merged, launch) = repo.topic("launch", Some("ff"));
+    repo.pr(&tip, "launch", &merged, old_time());
+    let args = ["wt", "--existing-only", "-d", "3", "--dry-run", "--explain"];
+    let preview = checked(
+        repo.wt_cli()
+            .arg("--config")
+            .arg(&config)
+            .args(args)
+            .current_dir(&launch),
+    );
+    assert!(text(&preview.stdout).contains("gitignore="));
+    assert!(text(&preview.stdout).contains("candidate:"));
+    let batch = |opt_in: bool, dry: bool| {
+        let mut cmd = repo.wt_cli();
+        cmd.arg("--config")
+            .arg(&config)
+            .args(["batch", "wt", "--existing-only", "-d", "3", "--explain"])
+            .args(opt_in.then_some("--use-ignored-policy"))
+            .args(dry.then_some("--dry-run"))
+            .arg(&repo.work)
+            .current_dir(&launch);
+        checked(&mut cmd)
+    };
+    assert!(!text(&batch(false, true).stdout).contains("candidate:"));
+    assert!(text(&batch(true, true).stdout).contains("candidate:"));
+    assert!(tree.exists());
+    assert!(text(&batch(true, false).stdout).contains("deleted"));
+    assert!(!tree.exists());
+    assert!(launch.exists());
+}
+
+#[test]
+fn repository_gitignore_automation_retains_exclusions_and_other_local_files() {
+    let (repo, tree, config) = repository_ignore_fixture();
+    let preview = || {
+        checked(repo.wt_cli().arg("--config").arg(&config).args([
+            "wt",
+            "--existing-only",
+            "-d",
+            "3",
+            "--dry-run",
+            "--explain",
+        ]))
+    };
+    for (path, reason) in [
+        ("cache/secret", "excluded_from_gitignore"),
+        ("app/keep.generated", "local changes"),
+        (".env.tmp", "local changes"),
+    ] {
+        fs::write(tree.join(path), "keep").unwrap();
+        repo.age_tree(&tree);
+        let result = preview();
+        assert!(!text(&result.stdout).contains("candidate:"));
+        assert!(
+            text(&result.stdout).contains(reason),
+            "{}",
+            text(&result.stdout)
+        );
+        fs::remove_file(tree.join(path)).unwrap();
+    }
+    fs::write(tree.join(".env"), "different").unwrap();
+    repo.age_tree(&tree);
+    assert!(text(&preview().stdout).contains("different_from_main"));
+    fs::write(tree.join(".env"), "same").unwrap();
+    fs::write(repo.work.join(".git/info/exclude"), "local/\nprivate\n").unwrap();
+    fs::write(tree.join("private"), "keep").unwrap();
+    repo.age_tree(&tree);
+    assert!(text(&preview().stdout).contains("not_allowed"));
+    fs::remove_file(tree.join("private")).unwrap();
+    repo.age_tree(&tree);
+    assert!(text(&preview().stdout).contains("candidate:"));
+    let original = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        original.replace(repo.work.to_str().unwrap(), repo.root.to_str().unwrap()),
+    )
+    .unwrap();
+    assert!(!text(&preview().stdout).contains("candidate:"));
+    fs::write(&config, &original).unwrap();
+    // A subsequent worktree sees the new tracked ignore rule without a config edit.
+    fs::write(
+        repo.work.join(".gitignore"),
+        "cache/\n*.tmp\n!.env.tmp\n.env\nnew-output\n",
+    )
+    .unwrap();
+    repo.git(&["add", "--", ".gitignore"]);
+    repo.git(&["commit", "-m", "new ignored output"]);
+    let (tip, merged, later) = repo.topic("later", Some("ff"));
+    repo.pr(&tip, "later", &merged, old_time());
+    fs::write(later.join("new-output"), "generated").unwrap();
+    repo.age_tree(&later);
+    let result = preview();
+    assert!(text(&result.stdout).contains(&format!("candidate: {}", later.display())));
+    // Disabling the repository opt-in does not discard explicit global rules.
+    let text = fs::read_to_string(&config)
+        .unwrap()
+        .replace("use-gitignore = true", "use-gitignore = false");
+    fs::write(&config, text).unwrap();
+    assert!(!super::text(&preview().stdout).contains("candidate:"));
+    assert!(tree.exists());
+}
+
+#[test]
+fn repository_gitignore_rechecks_new_excluded_content_after_agent_observation() {
+    let (repo, tree, config) = repository_ignore_fixture();
+    let home = repo.root.join("codex-present");
+    fs::create_dir(&home).unwrap();
+    executable(
+        &repo.root.join("bin/ps"),
+        &format!(
+            "#!/bin/sh\nset -eu\nif [ -s \"$TEST_GH_ROOT/gh-calls\" ]; then printf keep > {}/cache/secret; fi\nprintf '2 ps\\n'\n",
+            quote(&tree)
+        ),
+    );
+    let result = checked(
+        repo.wt_cli()
+            .env("CODEX_HOME", home)
+            .arg("--config")
+            .arg(&config)
+            .args(["wt", "--existing-only", "-d", "3", "--explain"]),
+    );
+    assert!(tree.exists());
+    assert!(
+        text(&result.stdout).contains("excluded_from_gitignore"),
+        "{}",
+        text(&result.stdout)
+    );
+}

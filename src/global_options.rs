@@ -13,6 +13,7 @@ pub fn prepare(
 > {
     let mut config = None;
     let mut audit = None;
+    let mut snapshot = None;
     let mut skip_config = false;
     let mut iter = args.into_iter().peekable();
     while let Some(flag) = iter.peek().and_then(|a| a.to_str()) {
@@ -30,6 +31,7 @@ pub fn prepare(
         let slot = match flag {
             "--config" => &mut config,
             "--audit-log" => &mut audit,
+            "--batch-ignored-policy" => &mut snapshot,
             _ => break,
         };
         let flag = iter.next().unwrap();
@@ -51,7 +53,15 @@ pub fn prepare(
         args.remove(1);
         args[0] = "wt-prune".into();
     }
-    let (mut args, policy) = crate::config::resolve(args, config, skip_config)?;
+    let (mut args, mut policy) = crate::config::resolve(args, config, skip_config)?;
+    if let Some(snapshot) = snapshot {
+        if !skip_config || args.first().is_none_or(|arg| arg != "wt") {
+            return Err("batch ignored policy requires --no-config wt".into());
+        }
+        policy = crate::worktrees::IgnoredPolicy::parse_snapshot(
+            snapshot.to_str().ok_or("invalid ignored policy snapshot")?,
+        )?;
+    }
     if let Some(path) = audit {
         args.splice(0..0, [OsString::from("--audit-log"), path]);
     }

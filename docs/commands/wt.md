@@ -84,6 +84,8 @@ giclean wt -d 3 --allow-ignored node_modules --dry-run --explain
 - `regenerable` / `--allow-ignored`: 指定パスと配下の ignored ファイルを許可。
 - `same-as-main` / `--allow-ignored-if-same-as-main`: 主 worktree の同じ相対パスにある通常ファイルとバイト単位で一致するものだけ許可。欠落・不一致・読取不能・symlink 経由は保持。
 - CLI は設定に追加し、両条件が重なる場合は完全一致を優先。`--no-ignored-policy` は設定分だけ無効化。
+- リポジトリ別の `use-gitignore = true` は、各対象 worktree の追跡済み `.gitignore` による Git の無視判定を削除許可に追加します。サブディレクトリの規則と否定パターンも Git に従います。`.git/info/exclude`、グローバル ignore、未追跡の `.gitignore` だけでは自動許可しません。
+- `exclude` は指定パスとその配下を自動許可から除外します。明示許可は独立し、`same-as-main` の完全一致条件を優先します。**自動許可を有効にする前に、再生成できない ignored ファイルを除外してください。**
 
 相対パスに `.` / `..` / `.git`、glob、変数展開は使えません。不正な設定は処理前にエラー。未追跡・追跡済みの変更、許可外の内容、入れ子の Git リポジトリ、検査不能な内容は保護します。許可済みディレクトリ内の symlink 自体は削除され得ますが、リンク先はたどりません。
 

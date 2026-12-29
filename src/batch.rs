@@ -36,6 +36,7 @@ Output is grouped by repository.
 struct Options {
     discovery: DiscoveryOptions,
     cleanup: Vec<OsString>,
+    ignored_snapshot: Option<String>,
     json: bool,
     dry_run: bool,
 }
@@ -155,13 +156,8 @@ fn parse(args: &[OsString], policy: &crate::worktrees::IgnoredPolicy) -> Result<
             _ => roots.push(PathBuf::from(arg)),
         }
     }
-    if cleanup[0] == "wt" {
-        if existing_only {
-            cleanup.push("--existing-only".into());
-        }
-        if use_policy {
-            policy.append_cli_args(&mut cleanup);
-        }
+    if cleanup[0] == "wt" && existing_only {
+        cleanup.push("--existing-only".into());
     }
     if dry_run {
         cleanup.push("--dry-run".into());
@@ -185,6 +181,7 @@ fn parse(args: &[OsString], policy: &crate::worktrees::IgnoredPolicy) -> Result<
             excludes,
         },
         cleanup,
+        ignored_snapshot: use_policy.then(|| policy.snapshot()),
         json,
         dry_run,
     })
@@ -291,8 +288,11 @@ fn run(options: Options) -> Result<ExitCode, String> {
         }
         out.flush().map_err(|e| e.to_string())?;
         let mut command = Command::new(&executable);
+        command.arg("--no-config");
+        if let Some(snapshot) = &options.ignored_snapshot {
+            command.args(["--batch-ignored-policy", snapshot]);
+        }
         command
-            .arg("--no-config")
             .args(&options.cleanup)
             .current_dir(&repository.path)
             .stdin(Stdio::inherit())
