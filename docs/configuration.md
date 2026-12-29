@@ -14,6 +14,11 @@ format = "json"
 [ignored]
 regenerable = ["node_modules", "apps/web/node_modules"]
 same-as-main = [".env", "apps/web/.env.local"]
+
+[repositories."/Users/me/dev/project".ignored]
+use-gitignore = true
+same-as-main = ["apps/api/.env"]
+exclude = [".env.production", "secrets"]
 ```
 
 ```sh
@@ -42,6 +47,8 @@ giclean --no-config wt -d 5 --dry-run
 | `include-detached` | `wt`, `batch wt` | detached HEAD の検査を有効化する真偽値。既定は false |
 | `ignored.regenerable` | 単体の `wt`、`batch wt --use-ignored-policy` | 再生成可能な相対パスの配列 |
 | `ignored.same-as-main` | 単体の `wt`、`batch wt --use-ignored-policy` | 主 worktree と内容が完全一致する場合だけ削除を許可するファイルの相対パスの配列 |
+| `repositories."<絶対パス>".ignored` | 同上 | 主 worktree の絶対パスで指定。全 worktree にグローバル設定と追加適用 |
+| `use-gitignore` / `exclude`（リポジトリ別） | 同上 | 追跡済み `.gitignore` による自動許可（既定 false）とその除外相対パス |
 
 待機時間の起点は [wt](commands/wt.md#実体のある-worktree-の条件) と [wt prune](commands/wt-prune.md) を参照してください。batch は設定を一度読み、解決済みの引数を各プロセスへ渡します。
 

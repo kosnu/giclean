@@ -11,6 +11,7 @@ struct ReviewSnapshot {
     remote: (String, String),
     merged_at: SystemTime,
     latest_activity: SystemTime,
+    detail: Option<String>,
     summary: crate::review::CommitSummary,
 }
 
@@ -111,7 +112,10 @@ fn review_snapshot(
         &mut decision,
     )?;
     if reason != ReasonCode::InactiveMerged {
-        let detail = format!("{}; retained", reason.as_str());
+        let mut detail = format!("{}; retained", reason.as_str());
+        if let Some(observation) = decision.detail {
+            detail.push_str(&format!("; {observation}"));
+        }
         return Err(match reason {
             ReasonCode::StateChanged
             | ReasonCode::TargetMissing
@@ -134,6 +138,7 @@ fn review_snapshot(
             .evidence
             .latest_activity
             .ok_or("missing activity proof")?,
+        detail: decision.detail,
         summary,
     })
 }
@@ -261,11 +266,15 @@ fn force_one(
         oid: initial.tree.oid.clone(),
     };
     let mut decision = Decision::new(target.clone(), ReasonCode::InactiveMerged);
+    decision.detail = initial.detail.clone();
     decision.evidence.merged_at = Some(initial.merged_at);
     decision.evidence.latest_activity = Some(initial.latest_activity);
     report.record(decision);
     writeln!(out, "Worktree {:?}, branch {:?}, HEAD {}\nLatest origin/{}: {}\nVerified merge and age; Git safety checks passed.\nDeletion scope: worktree directory and its registration; branch and remote remain.\nWARNING: running sessions are not checked; use git worktree lock to protect worktrees. Permitted ignored files are also removed; unreferenced detached commits may become unreachable.", initial.tree.path, initial.tree.branch, initial.tree.oid, initial.remote.0, initial.remote.1).map_err(|e| e.to_string())?;
     initial.summary.print(out).map_err(|e| e.to_string())?;
+    if let Some(detail) = &initial.detail {
+        writeln!(out, "{detail}").map_err(|e| e.to_string())?;
+    }
     if dry_run {
         record_outcome(&mut report.results, &target, Outcome::Candidate);
         writeln!(out, "Would delete worktree.").map_err(|e| e.to_string())?;
@@ -306,8 +315,20 @@ fn force_one(
     {
         return Err("worktree files or activity changed; nothing deleted".into());
     }
-    if ignored::recheck_copies(&initial.root, main, &matches).is_err() {
-        return Err("worktree ignored files changed; nothing deleted".into());
+    if (matches.auto_enabled
+        && (recheck_automatic(
+            &initial.root,
+            main,
+            ignored_policy,
+            &progress,
+            &mut check,
+            &mut matches,
+        )?
+        .is_some()
+            || activity(&initial.root, &progress)? != initial.latest_activity))
+        || ignored::recheck_copies(&initial.root, main, &matches).is_err()
+    {
+        return Err("worktree ignored files or activity changed; nothing deleted".into());
     }
     let output = git(&["worktree", "remove", "--"])
         .arg(&initial.tree.path)

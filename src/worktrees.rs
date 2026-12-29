@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod ignored;
 mod review;
-pub(crate) use ignored::{Policy as IgnoredPolicy, relative_path as ignored_relative_path};
+pub(crate) use ignored::Policy as IgnoredPolicy;
 pub(crate) use review::force;
 
 use crate::decision::{Decision, Outcome, ReasonCode, RunReport, Target, record_outcome};
@@ -378,6 +378,8 @@ fn worktree_safety(
     decision: &mut Decision,
     matches: &mut ignored::Matches,
 ) -> Result<Option<ReasonCode>, String> {
+    let ignored_policy = ignored_policy.resolve(main)?;
+    matches.auto_enabled = ignored_policy.use_gitignore;
     let git_dir = private_git_dir(path, progress)?;
     for marker in [
         "MERGE_HEAD",
@@ -406,6 +408,7 @@ fn worktree_safety(
         return Err("could not inspect worktree index flags".into());
     }
     let mut inspectable = true;
+    let mut tracked_ignores = std::collections::BTreeSet::new();
     for entry in indexed.stdout.split_inclusive(|byte| *byte == 0) {
         if entry.len() < 4 || entry[1] != b' ' || entry.last() != Some(&0) {
             return Err("cannot parse worktree index flags".into());
@@ -416,6 +419,12 @@ fn worktree_safety(
             b'H' => {}
             b'h' | b'S' | b's' | b'M' | b'm' => inspectable = false,
             _ => return Err("cannot parse worktree index flags".into()),
+        }
+        if ignored_policy.use_gitignore {
+            let name = &entry[2..entry.len() - 1];
+            if name == b".gitignore" || name.ends_with(b"/.gitignore") {
+                tracked_ignores.insert(name.to_vec());
+            }
         }
     }
     if !inspectable {
@@ -438,13 +447,32 @@ fn worktree_safety(
         "status",
         progress,
     )?;
-    for entry in status.split_terminator('\0') {
-        let Some(relative) = entry.strip_prefix("!! ") else {
-            return Ok(Some(ReasonCode::LocalChanges));
-        };
-        if let Err(denial) =
-            ignored::inspect(path, main, Path::new(relative), ignored_policy, matches)
-        {
+    let Some(paths) = status
+        .split_terminator('\0')
+        .map(|entry| entry.strip_prefix("!! "))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Ok(Some(ReasonCode::LocalChanges));
+    };
+    let automatic = if ignored_policy.use_gitignore {
+        let query: Vec<_> = paths
+            .iter()
+            .copied()
+            .filter(|relative| ignored_policy.needs_gitignore(Path::new(relative)))
+            .collect();
+        ignored::gitignore_matches(path, &query, &tracked_ignores, progress)?
+    } else {
+        Default::default()
+    };
+    for relative in paths {
+        if let Err(denial) = ignored::inspect(
+            path,
+            main,
+            Path::new(relative),
+            &ignored_policy,
+            automatic.contains(Path::new(relative)),
+            matches,
+        ) {
             if ignored_policy.reports_details() {
                 append_detail(
                     decision,
@@ -455,15 +483,42 @@ fn worktree_safety(
         }
     }
     if ignored_policy.reports_details() {
-        append_detail(
-            decision,
-            format!(
-                "ignored policy: regenerable={}, same_as_main={}",
-                matches.regenerable,
-                matches.same_as_main.len()
-            ),
+        let mut detail = format!(
+            "ignored policy: regenerable={}, same_as_main={}",
+            matches.regenerable,
+            matches.same_as_main.len()
         );
+        if ignored_policy.use_gitignore {
+            detail.push_str(&format!(", gitignore={}", matches.gitignore));
+        }
+        append_detail(decision, detail);
     }
+    Ok(None)
+}
+
+// Automatic authorization can change when matching rules or directory
+// contents change. Re-run local safety at the final removal boundary.
+fn recheck_automatic(
+    path: &Path,
+    main: &Path,
+    policy: &IgnoredPolicy,
+    progress: &Progress,
+    decision: &mut Decision,
+    matches: &mut ignored::Matches,
+) -> Result<Option<ReasonCode>, String> {
+    if !matches.auto_enabled {
+        return Ok(None);
+    }
+    let mut local = Decision::new(decision.target.clone(), ReasonCode::NotInspected);
+    let mut latest = ignored::Matches::default();
+    let result = worktree_safety(path, main, policy, progress, &mut local, &mut latest)?;
+    if let Some(detail) = local.detail {
+        append_detail(decision, detail);
+    }
+    if let Some(reason) = result {
+        return Ok(Some(reason));
+    }
+    *matches = latest;
     Ok(None)
 }
 
@@ -918,6 +973,41 @@ pub(super) fn execute(
             Err(error) => {
                 decision.inspection_failed(error.clone());
                 return Err(error);
+            }
+        }
+        if matches.auto_enabled {
+            decision.detail = None;
+            let local = recheck_automatic(
+                &tree.path,
+                main,
+                ignored_policy,
+                &progress,
+                decision,
+                &mut matches,
+            );
+            let reason = match local {
+                Ok(Some(reason)) => Some(reason),
+                Ok(None) => match activity(&tree.path, &progress) {
+                    Ok(latest) => {
+                        decision.evidence.latest_activity = Some(latest);
+                        (Some(latest) > cutoff).then_some(ReasonCode::RecentActivity)
+                    }
+                    Err(error) => {
+                        decision.inspection_failed(error.clone());
+                        return Err(error);
+                    }
+                },
+                Err(error) => {
+                    decision.inspection_failed(error.clone());
+                    return Err(error);
+                }
+            };
+            if let Some(reason) = reason {
+                let detail = decision.detail.take();
+                decision.revise(reason);
+                decision.detail = detail;
+                record_outcome(&mut report.results, &decision.target, Outcome::Skipped);
+                continue;
             }
         }
         if let Err((path, denial)) = ignored::recheck_copies(&tree.path, main, &matches) {

@@ -1,12 +1,21 @@
 // User-configured opt-in only. Inspect collapsed ignored directories without following links.
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, Metadata};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Policy {
+    global: Rules,
+    repositories: BTreeMap<PathBuf, Rules>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct Rules {
     regenerable: Vec<PathBuf>,
     same_as_main: Vec<PathBuf>,
+    exclude: Vec<PathBuf>,
+    pub(super) use_gitignore: bool,
     configured: bool,
 }
 
@@ -18,37 +27,170 @@ pub(crate) fn relative_path(value: &std::ffi::OsStr) -> Option<PathBuf> {
         .then_some(path)
 }
 
-impl Policy {
-    pub(crate) fn from_config(regenerable: Vec<PathBuf>, same_as_main: Vec<PathBuf>) -> Self {
-        Self {
-            regenerable,
-            same_as_main,
+impl Rules {
+    fn parse(value: &toml::Value, repository: bool) -> Result<Self, String> {
+        let invalid = || "invalid ignored policy key or value".to_owned();
+        let mut rules = Self {
             configured: true,
-        }
-    }
-
-    pub(super) fn add_regenerable(&mut self, paths: Vec<PathBuf>) {
-        self.regenerable.extend(paths);
-    }
-
-    pub(super) fn add_same_as_main(&mut self, paths: Vec<PathBuf>) {
-        self.same_as_main.extend(paths);
-    }
-
-    // Forward only the already validated policy, never re-read a config from a child cwd.
-    pub(crate) fn append_cli_args(&self, args: &mut Vec<std::ffi::OsString>) {
-        for (flag, paths) in [
-            ("--allow-ignored", &self.regenerable),
-            ("--allow-ignored-if-same-as-main", &self.same_as_main),
-        ] {
-            for path in paths {
-                args.extend([flag.into(), path.as_os_str().to_owned()]);
+            ..Self::default()
+        };
+        for (key, value) in value.as_table().ok_or_else(invalid)? {
+            let target = match key.as_str() {
+                "regenerable" => &mut rules.regenerable,
+                "same-as-main" => &mut rules.same_as_main,
+                "exclude" if repository => &mut rules.exclude,
+                "use-gitignore" if repository => {
+                    rules.use_gitignore = value.as_bool().ok_or_else(invalid)?;
+                    continue;
+                }
+                _ => return Err(invalid()),
+            };
+            for entry in value.as_array().ok_or_else(invalid)? {
+                let path = relative_path(entry.as_str().ok_or_else(invalid)?.as_ref())
+                    .ok_or_else(invalid)?;
+                if !target.contains(&path) {
+                    target.push(path);
+                }
             }
+        }
+        Ok(rules)
+    }
+
+    fn write_snapshot(&self, out: &mut Vec<u8>) {
+        use std::io::Write;
+        for (key, paths) in [
+            ("regenerable", &self.regenerable),
+            ("same-as-main", &self.same_as_main),
+            ("exclude", &self.exclude),
+        ] {
+            if paths.is_empty() {
+                continue;
+            }
+            write!(out, "{key} = [").unwrap();
+            for (index, path) in paths.iter().enumerate() {
+                if index > 0 {
+                    out.push(b',');
+                }
+                // JSON string escaping is also valid TOML basic-string escaping
+                // for the validated, control-free UTF-8 paths.
+                crate::json::string(out, path.to_str().expect("validated path")).unwrap();
+            }
+            out.extend_from_slice(b"]\n");
+        }
+        if self.use_gitignore {
+            out.extend_from_slice(b"use-gitignore = true\n");
         }
     }
 
     pub(super) fn reports_details(&self) -> bool {
         self.configured || !self.regenerable.is_empty() || !self.same_as_main.is_empty()
+    }
+
+    pub(super) fn needs_gitignore(&self, path: &Path) -> bool {
+        !self.same_as_main.iter().any(|entry| entry == path)
+            && !self.regenerable.iter().any(|entry| path.starts_with(entry))
+    }
+}
+
+impl Policy {
+    pub(crate) fn parse(
+        global: Option<toml::Value>,
+        repositories: Option<toml::Value>,
+    ) -> Result<Self, String> {
+        let mut policy = Self::default();
+        if let Some(value) = global {
+            policy.global = Rules::parse(&value, false)?;
+        }
+        if let Some(value) = repositories {
+            let invalid = || "invalid repository ignored policy".to_owned();
+            for (key, value) in value.as_table().ok_or_else(invalid)? {
+                let path = PathBuf::from(key);
+                if !path.is_absolute()
+                    || key.chars().any(char::is_control)
+                    || path
+                        .components()
+                        .any(|part| matches!(part, Component::ParentDir))
+                {
+                    return Err(invalid());
+                }
+                let table = value.as_table().ok_or_else(invalid)?;
+                if table.len() != 1 {
+                    return Err(invalid());
+                }
+                let rules = Rules::parse(table.get("ignored").ok_or_else(invalid)?, true)?;
+                policy.repositories.insert(path, rules);
+            }
+        }
+        Ok(policy)
+    }
+
+    pub(super) fn add_regenerable(&mut self, paths: Vec<PathBuf>) {
+        self.global.regenerable.extend(paths);
+    }
+
+    pub(super) fn add_same_as_main(&mut self, paths: Vec<PathBuf>) {
+        self.global.same_as_main.extend(paths);
+    }
+
+    pub(super) fn resolve(&self, main: &Path) -> Result<Rules, String> {
+        let mut rules = self.global.clone();
+        if self.repositories.is_empty() {
+            return Ok(rules);
+        }
+        let main = main
+            .canonicalize()
+            .map_err(|_| "cannot resolve primary worktree for ignored policy")?;
+        let identity = crate::review::directory_identity(&main)?;
+        let mut selected = None;
+        for (path, candidate) in &self.repositories {
+            if path.canonicalize().is_ok_and(|path| {
+                path == main
+                    || crate::review::directory_identity(&path).is_ok_and(|other| other == identity)
+            }) && selected.replace(candidate).is_some()
+            {
+                return Err("multiple ignored policies match the primary worktree".into());
+            }
+        }
+        if let Some(candidate) = selected {
+            rules.configured = true;
+            rules
+                .regenerable
+                .extend(candidate.regenerable.iter().cloned());
+            rules
+                .same_as_main
+                .extend(candidate.same_as_main.iter().cloned());
+            rules.exclude = candidate.exclude.clone();
+            rules.use_gitignore = candidate.use_gitignore;
+        }
+        Ok(rules)
+    }
+
+    // Batch forwards only the validated policy snapshot; the child resolves
+    // its own primary worktree even when launched from a linked worktree.
+    pub(crate) fn snapshot(&self) -> String {
+        let mut out = Vec::new();
+        if self.global.reports_details() {
+            out.extend_from_slice(b"[ignored]\n");
+            self.global.write_snapshot(&mut out);
+        }
+        for (path, rules) in &self.repositories {
+            out.extend_from_slice(b"[repositories.");
+            crate::json::string(&mut out, path.to_str().expect("validated repository path"))
+                .unwrap();
+            out.extend_from_slice(b".ignored]\n");
+            rules.write_snapshot(&mut out);
+        }
+        String::from_utf8(out).expect("UTF-8 ignored policy")
+    }
+
+    pub(crate) fn parse_snapshot(text: &str) -> Result<Self, String> {
+        let mut table: toml::Table =
+            toml::from_str(text).map_err(|_| "invalid ignored policy snapshot")?;
+        let policy = Self::parse(table.remove("ignored"), table.remove("repositories"))?;
+        if !table.is_empty() {
+            return Err("invalid ignored policy snapshot".into());
+        }
+        Ok(policy)
     }
 }
 
@@ -61,6 +203,7 @@ pub(super) enum Denial {
     MainMissing,
     Different,
     Unreadable,
+    Excluded,
 }
 
 impl Denial {
@@ -73,6 +216,7 @@ impl Denial {
             Self::MainMissing => "main_missing",
             Self::Different => "different_from_main",
             Self::Unreadable => "unreadable",
+            Self::Excluded => "excluded_from_gitignore",
         }
     }
 }
@@ -80,6 +224,8 @@ impl Denial {
 #[derive(Default)]
 pub(super) struct Matches {
     pub(super) regenerable: usize,
+    pub(super) gitignore: usize,
+    pub(super) auto_enabled: bool,
     pub(super) same_as_main: Vec<PathBuf>,
 }
 
@@ -210,11 +356,96 @@ fn compare(root: &Path, main: &Path, relative: &Path) -> Result<(), Denial> {
     Ok(())
 }
 
+// Protection must not be bypassed by an alternate spelling on a
+// case-insensitive filesystem. Compare identities only for protection rules,
+// never to broaden an explicit or automatic deletion permission.
+fn protects_alias(
+    root: &Path,
+    path: &Path,
+    rule: &Path,
+    rule_metadata: &Metadata,
+    exact: bool,
+) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let depth = rule.components().count();
+        let length = path.components().count();
+        if length < depth || (exact && length != depth) {
+            return false;
+        }
+        let prefix: PathBuf = path.components().take(depth).collect();
+        if let Ok(a) = fs::symlink_metadata(root.join(prefix)) {
+            return (a.dev(), a.ino()) == (rule_metadata.dev(), rule_metadata.ino());
+        }
+    }
+    false
+}
+
+// Only tracked repository .gitignore rules can grant automatic permission.
+// Git's actual matching semantics (including nested files and negations)
+// select the source; local/global ignores never independently authorize removal.
+pub(super) fn gitignore_matches(
+    root: &Path,
+    paths: &[&str],
+    tracked: &BTreeSet<Vec<u8>>,
+    progress: &crate::Progress,
+) -> Result<BTreeSet<PathBuf>, String> {
+    if paths.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let mut input = Vec::new();
+    for path in paths {
+        input.extend_from_slice(path.as_bytes());
+        input.push(0);
+    }
+    let output = progress
+        .output_with_input(
+            &mut super::at(
+                root,
+                &[
+                    "check-ignore",
+                    "--verbose",
+                    "--non-matching",
+                    "-z",
+                    "--stdin",
+                ],
+            ),
+            &input,
+        )
+        .map_err(|_| "could not inspect .gitignore matches")?;
+    if !matches!(output.status.code(), Some(0 | 1)) || output.stdout.last() != Some(&0) {
+        return Err("could not inspect .gitignore matches".into());
+    }
+    let fields: Vec<_> = output.stdout[..output.stdout.len() - 1]
+        .split(|&byte| byte == 0)
+        .collect();
+    if fields.len() != paths.len() * 4 {
+        return Err("invalid .gitignore match response".into());
+    }
+    let mut matches = BTreeSet::new();
+    for (path, [source, line, pattern, reported]) in paths.iter().zip(fields.as_chunks::<4>().0) {
+        if *reported != path.as_bytes() {
+            return Err("invalid .gitignore match path".into());
+        }
+        if tracked.contains(*source)
+            && !line.is_empty()
+            && line.iter().all(u8::is_ascii_digit)
+            && !pattern.is_empty()
+            && !pattern.starts_with(b"!")
+        {
+            matches.insert(PathBuf::from(path));
+        }
+    }
+    Ok(matches)
+}
+
 pub(super) fn inspect(
     root: &Path,
     main: &Path,
     relative: &Path,
-    policy: &Policy,
+    policy: &Rules,
+    automatic: bool,
     matches: &mut Matches,
 ) -> Result<(), Denial> {
     if !policy.reports_details() || relative_path(relative.as_os_str()).is_none() {
@@ -222,6 +453,31 @@ pub(super) fn inspect(
     }
     // A directly reported symlink or a symlink in its ancestors is not permitted.
     metadata(root, relative, false)?;
+    let aliases = |rules: &[PathBuf]| -> Result<Vec<_>, Denial> {
+        let mut result = Vec::new();
+        for rule in rules {
+            match fs::symlink_metadata(root.join(rule)) {
+                Ok(meta) => result.push((rule.clone(), meta)),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) => {}
+                Err(_) => return Err(Denial::Unreadable),
+            }
+        }
+        Ok(result)
+    };
+    let same_aliases = if policy.use_gitignore {
+        aliases(&policy.same_as_main)?
+    } else {
+        Vec::new()
+    };
+    let excluded_aliases = if automatic {
+        aliases(&policy.exclude)?
+    } else {
+        Vec::new()
+    };
     let mut pending = vec![relative.to_path_buf()];
     while let Some(path) = pending.pop() {
         if path
@@ -231,16 +487,34 @@ pub(super) fn inspect(
             return Err(Denial::NestedRepository);
         }
         // Exact-file rules take precedence even inside a regenerable directory.
-        if policy.same_as_main.contains(&path) {
+        if policy.same_as_main.contains(&path)
+            || same_aliases
+                .iter()
+                .any(|(rule, meta)| protects_alias(root, &path, rule, meta, true))
+        {
             compare(root, main, &path)?;
             matches.same_as_main.push(path);
             continue;
         }
         let m = fs::symlink_metadata(root.join(&path)).map_err(|_| Denial::Unreadable)?;
-        let permitted = policy
+        let explicit = policy
             .regenerable
             .iter()
             .any(|entry| path.starts_with(entry));
+        // Git cannot re-include a descendant of an excluded directory.
+        // Explicit rules remain independent of automatic permission.
+        let excluded = automatic
+            && !explicit
+            && (policy.exclude.iter().any(|entry| path.starts_with(entry))
+                || excluded_aliases
+                    .iter()
+                    .any(|(rule, meta)| protects_alias(root, &path, rule, meta, false)));
+        let permitted = explicit || (automatic && !excluded);
+        let denial = if automatic && excluded {
+            Denial::Excluded
+        } else {
+            Denial::NotAllowed
+        };
         if m.is_dir() {
             check_directory(&root.join(&path))?;
             if !permitted
@@ -250,7 +524,7 @@ pub(super) fn inspect(
                     .chain(&policy.same_as_main)
                     .any(|entry| entry.starts_with(&path))
             {
-                return Err(Denial::NotAllowed);
+                return Err(denial);
             }
             let mut children = 0;
             for entry in fs::read_dir(root.join(&path)).map_err(|_| Denial::Unreadable)? {
@@ -258,10 +532,14 @@ pub(super) fn inspect(
                 pending.push(path.join(entry.map_err(|_| Denial::Unreadable)?.file_name()));
             }
             if !permitted && children == 0 {
-                return Err(Denial::NotAllowed);
+                return Err(denial);
             }
             if permitted {
-                matches.regenerable += 1;
+                if explicit {
+                    matches.regenerable += 1;
+                } else {
+                    matches.gitignore += 1;
+                }
             }
         } else if m.file_type().is_symlink()
             && policy
@@ -271,13 +549,17 @@ pub(super) fn inspect(
         {
             return Err(Denial::Symlink);
         } else if !permitted {
-            return Err(Denial::NotAllowed);
+            return Err(denial);
         } else if !m.is_file() && !m.file_type().is_symlink() {
             return Err(Denial::NotRegular);
         } else {
             // Existing regenerable directories can contain symlink entries (e.g.
             // pnpm). Never traverse them; exact-file matching rejects symlinks.
-            matches.regenerable += 1;
+            if explicit {
+                matches.regenerable += 1;
+            } else {
+                matches.gitignore += 1;
+            }
         }
     }
     Ok(())

@@ -67,8 +67,15 @@ impl Config {
     }
 
     fn parse_toml(text: &str, directory: &Path) -> Result<Self, String> {
-        let table: toml::Table = toml::from_str(text).map_err(|_| "invalid TOML configuration")?;
-        let mut config = Self::default();
+        let mut table: toml::Table =
+            toml::from_str(text).map_err(|_| "invalid TOML configuration")?;
+        let mut config = Self {
+            ignored_policy: crate::worktrees::IgnoredPolicy::parse(
+                table.remove("ignored"),
+                table.remove("repositories"),
+            )?,
+            ..Self::default()
+        };
         for (key, value) in table {
             let invalid = || "invalid TOML configuration key or value".to_owned();
             match key.as_str() {
@@ -89,28 +96,6 @@ impl Config {
                 }
                 "include-detached" => {
                     config.include_detached = Some(value.as_bool().ok_or_else(invalid)?);
-                }
-                "ignored" => {
-                    let mut regenerable = Vec::new();
-                    let mut same_as_main = Vec::new();
-                    for (key, value) in value.as_table().ok_or_else(invalid)? {
-                        let target = match key.as_str() {
-                            "regenerable" => &mut regenerable,
-                            "same-as-main" => &mut same_as_main,
-                            _ => return Err(invalid()),
-                        };
-                        for entry in value.as_array().ok_or_else(invalid)? {
-                            let path = crate::worktrees::ignored_relative_path(
-                                entry.as_str().ok_or_else(invalid)?.as_ref(),
-                            )
-                            .ok_or_else(invalid)?;
-                            if !target.contains(&path) {
-                                target.push(path);
-                            }
-                        }
-                    }
-                    config.ignored_policy =
-                        crate::worktrees::IgnoredPolicy::from_config(regenerable, same_as_main);
                 }
                 _ => return Err(invalid()),
             }

@@ -27,7 +27,7 @@ giclean batch wt --days 3 --use-ignored-policy --dry-run ~/dev
 - シンボリックリンクをたどらず、bare リポジトリは処理しません。
 - 同じリポジトリの worktree は重複して処理しません。探索範囲内の主 worktree を優先しますが、現在いる worktree の保護は維持します。
 - `wt` の `--include-detached` / `--no-include-detached` は使えます。`br`・`wt` とも `--format json` で [リポジトリごとの判定と実行結果](../json-output.md#batch-の-json) を取得できます。
-- ignored 許可は既定で無効。`--use-ignored-policy` で設定の `[ignored]` を適用し、CLI での明示許可も追加できます。[許可条件](wt.md#ignored-ファイルを許可する場合)は各リポジトリで独立に検査します。
+- ignored 許可は既定で無効。`--use-ignored-policy` でグローバルとリポジトリ別の ignored 設定を適用し、CLI での明示許可も追加できます。[許可条件](wt.md#ignored-ファイルを許可する場合)は各リポジトリで独立に検査します。
 
 - `--interactive`、個別破棄、履歴損失の許可は単体コマンドで実行してください。
 
