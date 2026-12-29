@@ -1,120 +1,174 @@
-//! Explicit review of one retained target. Never part of automatic/batch cleanup.
+//! Explicit force cleanup. Never part of automatic/batch cleanup.
 use crate::{Action, Decision, Outcome, OutputFormat, Progress, ReasonCode, RunReport, Target};
 use std::ffi::OsString;
-use std::io::{self, BufRead, IsTerminal, Write};
+use std::io::{self, Write};
 use std::process::{ExitCode, Stdio};
+
+/// A safety policy can retain a known target without failing the run. An
+/// unsuccessful observation is different: it must abort planning, regardless
+/// of whether the target was specified individually or selected in bulk.
+#[derive(Debug)]
+pub(crate) enum Rejection {
+    Retained(ReasonCode, String),
+    Failed(String),
+}
+pub(crate) type Inspection<T> = Result<T, Rejection>;
+
+impl Rejection {
+    pub(crate) fn retained(reason: ReasonCode, detail: impl Into<String>) -> Self {
+        Self::Retained(reason, detail.into())
+    }
+}
+impl From<String> for Rejection {
+    fn from(value: String) -> Self {
+        Self::Failed(value)
+    }
+}
+impl From<&str> for Rejection {
+    fn from(value: &str) -> Self {
+        Self::Failed(value.into())
+    }
+}
+impl From<Rejection> for String {
+    fn from(value: Rejection) -> Self {
+        match value {
+            Rejection::Retained(_, detail) | Rejection::Failed(detail) => detail,
+        }
+    }
+}
+
+pub(crate) fn select<T>(
+    result: Inspection<T>,
+    target: Target,
+    individual: bool,
+    out: &mut impl Write,
+    report: &mut RunReport,
+) -> Result<Option<T>, String> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(Rejection::Retained(reason, detail)) => {
+            let mut decision = Decision::new(target.clone(), reason);
+            decision.detail = Some(detail.clone());
+            report.record(decision);
+            crate::record_outcome(&mut report.results, &target, Outcome::Skipped);
+            if individual {
+                return Err(detail);
+            }
+            writeln!(out, "Retained {target:?}: {detail}").map_err(|e| e.to_string())?;
+            Ok(None)
+        }
+        Err(Rejection::Failed(detail)) => {
+            let mut decision = Decision::new(target.clone(), ReasonCode::InspectionFailed);
+            decision.detail = Some(detail.clone());
+            report.record(decision);
+            // No deletion was attempted: report the observation failure separately.
+            Err(detail)
+        }
+    }
+}
 
 pub fn hook(
     args: &[OsString],
     report: &mut RunReport,
     policy: &crate::worktrees::IgnoredPolicy,
 ) -> Option<ExitCode> {
-    if !args.first().is_some_and(|arg| arg == "br" || arg == "wt") {
+    let command = args.first()?.to_str()?;
+    if !matches!(command, "br" | "wt" | "wt-prune") {
         return None;
     }
     let mut rest = vec![args[0].clone()];
-    let mut name = None;
+    let mut force = false;
+    let mut targets = Vec::new();
     let mut iter = args[1..].iter();
     while let Some(arg) = iter.next() {
-        if arg == "--review-retained" {
-            if name.is_some() {
-                return Some(fail("specify --review-retained once"));
+        if arg == "--force" {
+            if force {
+                return Some(fail("specify --force once"));
             }
-            name = match iter.next().filter(|v| !v.is_empty()) {
-                Some(v) => Some(v.clone()),
-                None => return Some(fail("--review-retained requires a target")),
-            };
-        } else {
+            force = true;
+        } else if arg == "--" {
+            targets.extend(iter.cloned());
+            break;
+        } else if arg.to_str().is_some_and(|s| s.starts_with('-')) {
             rest.push(arg.clone());
-            if matches!(
+            if (matches!(
                 arg.to_str(),
-                Some(
-                    "--format"
-                        | "--allow-ignored"
-                        | "--allow-ignored-if-same-as-main"
-                        | "--days"
-                        | "--hours"
-                        | "-d"
-                        | "-h"
-                )
-            ) && let Some(value) = iter.next()
+                Some("--format" | "--allow-ignored" | "--allow-ignored-if-same-as-main")
+            ) || (command != "br"
+                && matches!(arg.to_str(), Some("-d" | "--days" | "-h" | "--hours"))))
+                && let Some(value) = iter.next()
             {
                 rest.push(value.clone());
             }
+        } else {
+            targets.push(arg.clone());
         }
     }
-    let name = name?;
+    if !force {
+        return None;
+    }
     let result = (|| {
-        let (action, format) =
-            crate::parse_options(rest.into_iter(), policy.clone(), crate::Invocation::Review)?;
-        if format != OutputFormat::Text {
-            return Err("--review-retained requires text output".into());
-        }
-        // The individual review command chooses its target explicitly; combined
-        // execution is never a valid way to invoke it.
-        if matches!(
-            &action,
-            Action::Worktrees {
-                combined: true,
-                dry_run: false,
-                ..
-            } | Action::Worktrees {
-                allow_squash: true,
-                ..
-            }
-        ) {
-            return Err(
-                "--review-retained requires individual cleanup without history loss permission"
-                    .into(),
-            );
-        }
-        let dry_run = match action {
-            Action::Branches { dry_run, .. } | Action::Worktrees { dry_run, .. } => dry_run,
-            _ => return Err("expected br or wt".into()),
-        };
-        if !dry_run {
-            require_terminal()?;
+        if targets.len() > 1 {
+            return Err("--force accepts at most one exact target".into());
         }
         require_repository_environment()?;
-        let mut out = io::stdout().lock();
-        match action {
-            Action::Branches { .. } => branch(
-                name.to_str().ok_or("invalid branch name")?,
-                dry_run,
-                &mut out,
-                report,
-            ),
+        let target = targets.first();
+        if command == "wt-prune" {
+            return crate::worktree_prune::force(&rest[1..], target, report);
+        }
+        let (action, format) =
+            crate::parse_options(rest.into_iter(), policy.clone(), crate::Invocation::Force)?;
+        let dry_run = match &action {
+            Action::Branches { dry_run, .. } | Action::Worktrees { dry_run, .. } => *dry_run,
+            _ => return Err("expected br or wt cleanup".into()),
+        };
+        let mut stdout = io::stdout().lock();
+        let mut sink = io::sink();
+        let mut output: &mut dyn Write = if format == OutputFormat::Json {
+            &mut sink
+        } else {
+            &mut stdout
+        };
+        let result = match action {
+            Action::Branches { .. } => branches(target, dry_run, &mut output, report),
             Action::Worktrees {
                 age,
                 include_detached,
                 ignored_policy,
+                combined,
+                allow_squash,
                 ..
-            } => crate::worktrees::review_retained(
-                std::path::Path::new(&name),
-                age,
-                include_detached,
-                &ignored_policy,
-                dry_run,
-                &mut out,
-                report,
-            ),
+            } => {
+                if allow_squash {
+                    return Err(
+                        "--force and --allow-squash-history-loss are mutually exclusive".into(),
+                    );
+                }
+                crate::worktrees::force(
+                    target.map(std::path::Path::new),
+                    age,
+                    include_detached,
+                    &ignored_policy,
+                    (combined, dry_run),
+                    &mut output,
+                    report,
+                )
+            }
             _ => unreachable!(),
+        };
+        report.finish(&result);
+        if format == OutputFormat::Json {
+            crate::json_result(&mut stdout, command, dry_run, report, result)
+        } else {
+            result
         }
     })();
     report.finish(&result);
     Some(result.unwrap_or_else(|error| fail(&error)))
 }
-
 fn fail(error: &str) -> ExitCode {
     eprintln!("giclean: {error}");
     ExitCode::FAILURE
-}
-
-pub fn require_terminal() -> Result<(), String> {
-    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-        return Err("--review-retained requires terminal stdin and stdout to discard".into());
-    }
-    Ok(())
 }
 
 pub fn require_repository_environment() -> Result<(), String> {
@@ -134,20 +188,10 @@ pub fn require_repository_environment() -> Result<(), String> {
         "GIT_REPLACE_REF_BASE",
     ] {
         if std::env::var_os(var).is_some() {
-            return Err(format!("unset {var} before individual review; retained"));
+            return Err(format!("unset {var} before force cleanup; retained"));
         }
     }
     Ok(())
-}
-
-pub fn confirm(out: &mut impl Write) -> Result<bool, String> {
-    confirmation(&mut io::stdin().lock(), out).map_err(|e| e.to_string())
-}
-fn confirmation(input: &mut impl BufRead, out: &mut impl Write) -> io::Result<bool> {
-    write!(out, "Discard this target only? Type discard: ")?;
-    out.flush()?;
-    let mut line = String::new();
-    Ok(input.read_line(&mut line)? > 0 && line.ends_with('\n') && line.trim() == "discard")
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -213,30 +257,76 @@ fn summarize_commits(
     Ok(CommitSummary { unique, diff })
 }
 
-fn branch(
-    name: &str,
+fn branches(
+    requested: Option<&OsString>,
     dry_run: bool,
     out: &mut impl Write,
     report: &mut RunReport,
 ) -> Result<ExitCode, String> {
-    let progress = Progress::start("Reviewing branch...");
-    let initial = branch_review(name, &progress)?;
-    let target = initial.target.clone();
+    let progress = Progress::start("Checking force branch targets...");
+    let branches = crate::branch_snapshot(None, None, &progress)?;
+    let targets: Vec<_> = if let Some(name) = requested {
+        let name = name.to_str().ok_or("invalid branch name")?;
+        vec![branches.get(name).ok_or("branch not found; retained")?]
+    } else {
+        branches.values().collect()
+    };
+    let mut selected = Vec::new();
+    let mut context = None;
+    for target in targets {
+        if let Some(initial) = select(
+            branch_review(target, &mut context, &progress),
+            target.target(),
+            requested.is_some(),
+            out,
+            report,
+        )? {
+            selected.push((target.name.clone(), initial));
+        }
+    }
     progress.finish();
+    for (name, initial) in selected {
+        let _ = branch(
+            &name,
+            initial,
+            context
+                .as_ref()
+                .ok_or("missing branch inspection context")?,
+            dry_run,
+            out,
+            report,
+        )?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn branch(
+    name: &str,
+    initial: BranchReview,
+    context: &BranchContext,
+    dry_run: bool,
+    out: &mut impl Write,
+    report: &mut RunReport,
+) -> Result<ExitCode, String> {
+    let target = initial.target.clone();
     let Target::Branch { oid, .. } = &target else {
         unreachable!()
     };
-    let mut decision = Decision::new(target.clone(), ReasonCode::NotInspected);
-    decision.detail = Some("manual review; automatic inclusion not evaluated".into());
+    let mut decision = Decision::new(target.clone(), ReasonCode::ForceAllowed);
+    decision.detail = Some("explicit force; merge inclusion not required".into());
     report.record(decision);
-    writeln!(out, "Branch {name:?}, HEAD {oid}\nLatest origin/{}: {}\nDeletion scope: local branch ref and its reflog/config only; worktrees and remote branches remain.\nWARNING: unmerged commits (including branch reflog history) may become unreachable and local branch metadata is not backed up. Stop other Git operations before confirming.", initial.remote.0, initial.remote.1).map_err(|e| e.to_string())?;
+    writeln!(out, "Branch {name:?}, HEAD {oid}\nLatest origin/{}: {}\nDeletion scope: local branch ref and its reflog/config only; worktrees and remote branches remain.\nWARNING: unmerged commits (including branch reflog history) may become unreachable and local branch metadata is not backed up. Stop other Git operations while executing.", context.remote.branch, context.remote.oid).map_err(|e| e.to_string())?;
     initial.summary.print(out).map_err(|e| e.to_string())?;
-    if dry_run || !confirm(out)? {
-        writeln!(out, "Nothing deleted.").map_err(|e| e.to_string())?;
+    if dry_run {
+        crate::record_outcome(&mut report.results, &target, Outcome::Candidate);
+        writeln!(out, "Would delete branch.").map_err(|e| e.to_string())?;
         return Ok(ExitCode::SUCCESS);
     }
     let progress = Progress::start("Rechecking selected branch...");
-    if branch_review(name, &progress)? != initial {
+    // Re-query origin at the deletion boundary, as before. The summary is
+    // a pure function of immutable commit IDs and the captured reflog; there
+    // is no need to traverse or diff those same objects again if unchanged.
+    if branch_context(&progress)? != *context || branch_reflog(name, &progress)? != initial.reflog {
         return Err("branch, reflog, or origin changed; nothing deleted".into());
     }
     // Recheck exact identity and use Git's branch deletion, which also vetoes checked-out branches.
@@ -266,42 +356,73 @@ fn branch(
 }
 
 #[derive(PartialEq, Eq)]
-struct BranchReview {
-    target: Target,
-    remote: (String, String),
+struct BranchContext {
+    remote: crate::RemoteHead,
     common: std::path::PathBuf,
     common_identity: (u64, u64),
+}
+
+struct BranchReview {
+    target: Target,
     reflog: String,
     summary: CommitSummary,
 }
 
-fn branch_review(name: &str, progress: &Progress) -> Result<BranchReview, String> {
-    if crate::git_text(&["rev-parse", "--is-inside-work-tree"], progress)?.trim() != "true" {
-        return Err("run inside a Git working tree".into());
-    }
-    let branches = crate::branch_snapshot(None, Some(name), progress)?;
-    let branch = branches.get(name).ok_or("branch not found; retained")?;
-    if branch.protection().is_some() {
-        return Err("protected or used branch; retained".into());
-    }
-    let remote = crate::latest_remote_head(progress)?;
-    if branch.name == remote.branch {
-        return Err("origin default branch; retained".into());
-    }
-    let common = crate::git_text(
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+fn branch_context(progress: &Progress) -> Result<BranchContext, String> {
+    let meta = crate::git_text(
+        &[
+            "rev-parse",
+            "--is-inside-work-tree",
+            "--path-format=absolute",
+            "--git-common-dir",
+            "--is-shallow-repository",
+        ],
         progress,
     )?;
-    let common = std::fs::canonicalize(common.trim_end_matches('\n'))
-        .map_err(|_| "cannot verify repository identity")?;
-    if crate::git_text(&["rev-parse", "--is-shallow-repository"], progress)?.trim() != "false"
-        || common.join("info/grafts").exists()
-    {
+    let fields: Vec<_> = meta.lines().collect();
+    let ["true", common, shallow] = fields.as_slice() else {
+        return Err("run inside a Git working tree".into());
+    };
+    let common = std::fs::canonicalize(common).map_err(|_| "cannot verify repository identity")?;
+    if *shallow != "false" || common.join("info/grafts").exists() {
         return Err("shallow or grafted history; retained".into());
     }
-    let common_identity = directory_identity(&common)?;
+    Ok(BranchContext {
+        remote: crate::latest_remote_head(progress)?,
+        common_identity: directory_identity(&common)?,
+        common,
+    })
+}
+
+fn branch_reflog(name: &str, progress: &Progress) -> Result<String, String> {
     let reference = format!("refs/heads/{name}");
-    let reflog = crate::git_text(&["reflog", "show", "--format=%H", &reference], progress)?;
+    crate::git_text(&["reflog", "show", "--format=%H", &reference], progress)
+}
+
+fn branch_review(
+    branch: &crate::Branch,
+    context: &mut Option<BranchContext>,
+    progress: &Progress,
+) -> Inspection<BranchReview> {
+    if let Some(reason) = branch.protection() {
+        return Err(Rejection::retained(
+            reason,
+            "protected or used branch; retained",
+        ));
+    }
+    // All selected branches share the initial repository/remote snapshot.
+    // No cache survives this invocation; each deletion still rechecks state.
+    if context.is_none() {
+        *context = Some(branch_context(progress)?);
+    }
+    let context = context.as_ref().unwrap();
+    if branch.name == context.remote.branch {
+        return Err(Rejection::retained(
+            ReasonCode::DefaultBranch,
+            "origin default branch; retained",
+        ));
+    }
+    let reflog = branch_reflog(&branch.name, progress)?;
     let ids = reflog.lines().collect::<std::collections::BTreeSet<_>>();
     if !ids.iter().copied().all(crate::valid_oid) {
         return Err("cannot verify branch reflog; retained".into());
@@ -309,14 +430,11 @@ fn branch_review(name: &str, progress: &Progress) -> Result<BranchReview, String
     let summary = summarize_commits(
         &branch.oid,
         &ids.into_iter().collect::<Vec<_>>(),
-        &remote,
+        &context.remote,
         progress,
     )?;
     Ok(BranchReview {
         target: branch.target(),
-        remote: (remote.branch, remote.oid),
-        common,
-        common_identity,
         reflog,
         summary,
     })
@@ -334,24 +452,4 @@ pub fn directory_identity(path: &std::path::Path) -> Result<(u64, u64), String> 
 #[cfg(not(unix))]
 pub fn directory_identity(_: &std::path::Path) -> Result<(u64, u64), String> {
     Err("individual directory verification unsupported on this platform".into())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn only_explicit_discard_confirms() {
-        for (input, expected) in [
-            ("", false),
-            ("\n", false),
-            ("yes\n", false),
-            ("discard", false),
-            ("discard\n", true),
-        ] {
-            assert_eq!(
-                confirmation(&mut input.as_bytes(), &mut vec![]).unwrap(),
-                expected
-            );
-        }
-    }
 }

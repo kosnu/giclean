@@ -528,17 +528,6 @@ fn configured_format_is_shared_by_every_command_and_cli_can_override_it() {
     for args in [
         &["br", "--interactive"][..],
         &["wt", "-d", "3", "--interactive"],
-        &["br", "--review-retained", "merged", "--dry-run"],
-        &["wt", "-d", "3", "--review-retained", "missing", "--dry-run"],
-        &[
-            "wt",
-            "prune",
-            "-d",
-            "3",
-            "--review-retained",
-            "missing",
-            "--dry-run",
-        ],
     ] {
         let output = repo.run(args);
         let baseline = repo.cli().arg("--no-config").args(args).output().unwrap();

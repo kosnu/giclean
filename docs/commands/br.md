@@ -33,22 +33,23 @@ giclean br            # 確認なしで削除
 | `--dry-run` | 削除せず候補を確認 |
 | `--explain` | 候補・保持の理由と実行結果を表示。単独では削除を止めない |
 | `--interactive` | 端末上で候補の番号をスペース区切りで選択。空入力・`q`・EOF・確認の拒否でキャンセル |
-| `--review-retained NAME` | 保留ブランチを名前指定で個別確認。通常の自動判定とは独立 |
+| `--force [NAME]` | 未マージを含む削除。名前指定で一件に限定 |
 | `--format json` | [JSON 出力](../json-output.md) |
 | `--help` | ヘルプ |
 
 `--interactive` は `--dry-run`・JSON 出力・パイプと併用できません。選択しても保護条件は解除されず、削除直前に変化した対象は残します。
 
-### 保留ブランチを個別に整理する
+### 強制削除
 
 ```sh
-giclean br --review-retained topic --dry-run
-giclean br --review-retained topic
+giclean br --force topic --dry-run
+giclean br --force topic
+giclean br --force  # 全ての適格なブランチ
 ```
 
 先端、最新 origin から到達不能な先端・reflog のコミット ID、先端間の差分件数を表示します（取り込み証明ではなく、ファイル本文・コミットメッセージも出しません）。
 
-端末で `discard` と入力した場合のみ対象を削除します。保護・既定・使用中・同一性不明のブランチは不可。状態変化、EOF、取消で中止します。ref と reflog の復旧は保証されません。JSON・`--interactive`・batch と併用不可。
+確認なしで実行します。保護・既定・使用中・同一性不明のブランチは保持し、状態変化で停止します。ref と reflog の復旧は保証されません。`--interactive`・batch と併用不可。
 
 通常の出力は `candidate: <branch>`（候補）、`<branch>: deleted`（削除成功）、`<branch>: failed (<reason>)`（失敗）です。理由や診断は英語です。`--explain` なしで対象がなければ、結果は出力しません。
 

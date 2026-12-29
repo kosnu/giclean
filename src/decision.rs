@@ -35,6 +35,7 @@ pub enum ReasonCode {
     VirtualMergeIncluded,
     InactiveMerged,
     StaleRegistration,
+    ForceAllowed,
     RegistrationRetained,
     RegistrationSquashIncluded,
     ProtectedBranch,
@@ -72,6 +73,7 @@ impl ReasonCode {
             Self::VirtualMergeIncluded => "virtual_merge_included",
             Self::InactiveMerged => "inactive_merged",
             Self::StaleRegistration => "stale_registration",
+            Self::ForceAllowed => "force_allowed",
             Self::RegistrationRetained => "registration_retained",
             Self::RegistrationSquashIncluded => "registration_squash_included",
             Self::ProtectedBranch => "protected_branch",
@@ -109,6 +111,7 @@ impl ReasonCode {
             | Self::VirtualMergeIncluded
             | Self::InactiveMerged
             | Self::StaleRegistration
+            | Self::ForceAllowed
             | Self::RegistrationSquashIncluded => Eligibility::Deletable,
             Self::StateChanged
             | Self::TargetMissing

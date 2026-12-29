@@ -38,19 +38,20 @@ giclean wt prune -d 3 --allow-squash-history-loss
 - 実行前に登録・index・ref・最新の既定ブランチと取り込み根拠を再検査します。元のリポジトリを別のものに向ける Git 環境変数は opt-in 時に許可しません。
 - 到達不能なコミットは後続の Git GC で失われる可能性があります。
 
-## 保留された消失登録を個別に判断する
+## 強制削除
 
 ```sh
-giclean wt prune -d 3 --review-retained registration-name --dry-run
-giclean wt prune -d 3 --review-retained registration-name
+giclean wt prune -d 3 --force registration-name --dry-run
+giclean wt prune -d 3 --force registration-name
+giclean wt prune --force
 ```
 
-プレビューでは保持理由・固有コミット数・ステージ済み／競合パス数・マージ状態を表示します。名前はプレビューの登録名を指定してください。個別レビューでは HEAD・到達不能コミット ID・index／マージの概要・削除範囲を表示します（未確認情報は未確認のまま、ファイル本文は非表示）。
+プレビューでは保持理由・固有コミット数・ステージ済み／競合パス数・マージ状態を表示します。名前はプレビューの登録名を指定してください。強制削除では HEAD・到達不能コミット ID・index／マージの概要・削除範囲を表示します（未確認情報は未確認のまま、ファイル本文は非表示）。
 
-対象は期限経過済みで同一性を検証できる prunable 登録のみ。固有履歴・ステージ済み内容・確認済みマージ途中情報を失ってよいときだけ、端末で `discard` と入力してください。未確認メタデータ・読取不能 index・未対応 Git 操作・ロック・利用中は保持します。
+対象は期限経過済みで同一性を検証できる prunable 登録のみ。固有履歴・ステージ済み内容・確認済みマージ途中情報を失ってよいときだけ指定してください。確認なしで削除します。名前を省略すると適格な登録を一括処理します。待機時間の指定・設定がなければ待機しません。未確認メタデータ・読取不能 index・未対応 Git 操作・ロック・利用中は保持します。
 
 - 選んだ登録だけを再照合・隔離・削除します。元の作業フォルダ・ブランチ・他の登録は残ります。index・マージ進捗・reflog・到達不能コミットの復旧は保証しません。
-- EOF・取消・非対話では削除しません。`--skip-retained`・`--all-or-nothing`・`--allow-squash-history-loss` と併用不可。
+- `--skip-retained`・`--all-or-nothing`・`--allow-squash-history-loss` と併用不可。
 - 途中失敗時は回復場所を案内します。
 
 ## 保留・失敗したら
@@ -63,6 +64,6 @@ giclean wt prune -d 3 --review-retained registration-name
 
 削除した登録情報のバックアップは作りません。[復旧の限界](../audit-history.md#復旧可能な範囲)を確認してください。
 
-単一リポジトリの処理です。`--explain` で保持理由と追加の観測情報、`--format json` で登録ごとの判定・結果を表示できます。`batch` は対応しません。対話確認は `--review-retained` に限定します。オプションは `giclean wt prune --help` で確認できます。
+単一リポジトリの処理です。`--explain` で保持理由と追加の観測情報、`--format json` で登録ごとの判定・結果を表示できます。`batch` は対応しません。オプションは `giclean wt prune --help` で確認できます。
 
 旧名 `giclean wt-prune` も同じ動作をしますが、非推奨警告を標準エラーに表示します。新しい呼び方には `giclean wt prune` を使ってください。

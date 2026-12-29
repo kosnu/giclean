@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 
 const HELP: &str = "giclean wt prune — Remove stale Git worktree registrations only
 
-Usage: giclean wt prune (-d <days> | -h <hours>) [--dry-run] [--all-or-nothing] [--allow-squash-history-loss] [--review-retained NAME]
+Usage: giclean wt prune (-d <days> | -h <hours>) [--dry-run] [--all-or-nothing] [--allow-squash-history-loss] [--force [NAME]]
 
   -d, --days <days>    Wait this many days since registration activity
   -h, --hours <hours>  Wait this many hours since registration activity
@@ -20,7 +20,7 @@ Usage: giclean wt prune (-d <days> | -h <hours>) [--dry-run] [--all-or-nothing] 
   --skip-retained     Compatibility alias for the default selective behavior
   --explain           Include additional verified registration facts
   --format text|json  Select output format (default: text)
-  --review-retained NAME  Review exactly one registration; confirm discard in terminal
+  --force [NAME]     Force eligible stale registrations; optionally specify one
   --allow-squash-history-loss
                       Permit detached registrations with fully integrated changes;
                       original commit history may become unreachable
@@ -28,7 +28,7 @@ Usage: giclean wt prune (-d <days> | -h <hours>) [--dry-run] [--all-or-nothing] 
 
 Deprecated alias: giclean wt-prune (warns on stderr).
 
-Requires a positive age (CLI or config). Cleanup runs by default; use --dry-run to preview. Does not delete worktree directories,
+Requires a positive age (CLI or config), except --force defaults to no wait. Cleanup runs by default; use --dry-run to preview. Does not delete worktree directories,
 branches, directly delete commit objects, fetch, or archive unreachable commits. Git's prunable signal
 is required. Age is the latest modification of registration metadata, not PR age.
 By default, safe stale registrations are selected independently; retained
@@ -36,7 +36,7 @@ registrations and their reasons are reported. --all-or-nothing restores the
 previous all-or-nothing behavior. Structural uncertainty
 still stops everything. Unique history is retained unless explicitly allowed and
 verified against the latest origin default branch. Automatic cleanup retains staged changes and unique history outside HEAD ancestry.
-Unverifiable metadata remains protected. Individual review requires explicit confirmation. Stop other Git/worktree operations while executing; Git offers no atomic scoped prune API.
+Unverifiable metadata remains protected. Force permits verified history/index/merge-state loss without confirmation. Stop other Git/worktree operations while executing; Git offers no atomic scoped prune API.
 ";
 
 pub fn hook(args: &[OsString]) -> Option<ExitCode> {
@@ -79,7 +79,6 @@ fn run(args: &[OsString]) -> Result<(), String> {
     let mut explain = false;
     let mut format = None;
     let mut allow_squash = false;
-    let mut review_name = None;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.to_str() {
@@ -93,15 +92,6 @@ fn run(args: &[OsString]) -> Result<(), String> {
                     Some("json") => crate::OutputFormat::Json,
                     _ => return Err("--format requires text or json".into()),
                 });
-            }
-            Some("--review-retained") if review_name.is_none() => {
-                review_name = Some(
-                    iter.next()
-                        .and_then(|v| v.to_str())
-                        .filter(|v| !v.is_empty())
-                        .ok_or("missing registration name")?
-                        .to_owned(),
-                );
             }
             Some("--allow-squash-history-loss") if !allow_squash => allow_squash = true,
             Some("--dry-run") => {
@@ -123,19 +113,6 @@ fn run(args: &[OsString]) -> Result<(), String> {
     }
     let age = age.ok_or(HELP)?;
     let execute = !dry_run;
-    if let Some(name) = review_name {
-        if format == Some(crate::OutputFormat::Json) {
-            return Err("individual review requires text output".into());
-        }
-        if selection_mode.is_some() || allow_squash {
-            return Err("--review-retained cannot be combined with selection mode or --allow-squash-history-loss".into());
-        }
-        if execute {
-            crate::review::require_terminal()?;
-        }
-        crate::review::require_repository_environment()?;
-        return review::review_registration(&name, age, execute);
-    }
     let skip_retained = selection_mode.unwrap_or(true);
     let mut out = io::stdout().lock();
     let mut report = crate::RunReport::default();
@@ -160,6 +137,69 @@ fn run(args: &[OsString]) -> Result<(), String> {
         cleanup(&mut out, &mut report).map(|_| ())
     }
 }
+
+pub(crate) fn force(
+    args: &[OsString],
+    name: Option<&OsString>,
+    report: &mut crate::RunReport,
+) -> Result<ExitCode, String> {
+    let mut age = None;
+    let mut dry_run = false;
+    let mut format = None;
+    let mut explain = false;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.to_str() {
+            Some("--dry-run") => crate::set_dry_run(&mut dry_run)?,
+            Some("--explain") if !explain => explain = true,
+            Some("--format") if format.is_none() => {
+                format = Some(match iter.next().and_then(|v| v.to_str()) {
+                    Some("text") => crate::OutputFormat::Text,
+                    Some("json") => crate::OutputFormat::Json,
+                    _ => return Err("--format requires text or json".into()),
+                })
+            }
+            Some("-d" | "--days" | "-h" | "--hours") if age.is_none() => {
+                let unit = if arg == "-d" || arg == "--days" {
+                    86400
+                } else {
+                    3600
+                };
+                age = Some(crate::worktrees::parse_age(
+                    iter.next().map(OsString::as_os_str),
+                    unit,
+                )?);
+            }
+            _ => return Err("invalid force prune option".into()),
+        }
+    }
+    let name = name
+        .map(|n| n.to_str().ok_or("invalid registration name"))
+        .transpose()?;
+    let mut stdout = io::stdout().lock();
+    let mut sink = io::sink();
+    let mut out: &mut dyn Write = if format == Some(crate::OutputFormat::Json) {
+        &mut sink
+    } else {
+        &mut stdout
+    };
+    let result = force_registrations(
+        age.unwrap_or(Duration::ZERO),
+        name,
+        None,
+        dry_run,
+        &mut out,
+        report,
+    );
+    report.finish(&result);
+    if format == Some(crate::OutputFormat::Json) {
+        crate::json_result(&mut stdout, "wt prune", dry_run, report, result)
+    } else {
+        result
+    }
+}
+
+pub(crate) use review::force_registrations;
 
 /// Both cleanup entry points use the exact same registration snapshot and
 /// selective isolation. The combined command verifies this plan before any
@@ -434,7 +474,7 @@ fn selective_prune(
     initial: &Snapshot,
     age: Duration,
     allow_squash: bool,
-    single_review: bool,
+    force: bool,
     confirmed: &mut BTreeSet<String>,
 ) -> Result<(), String> {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -492,7 +532,7 @@ fn selective_prune(
             isolated_names.insert(name.clone());
             verify_isolated(initial, name, target, &quarantine, quarantine_identity)?;
         }
-        verify_remaining(initial, age, allow_squash, single_review)?;
+        verify_remaining(initial, age, allow_squash, force)?;
         for (name, target) in &initial.targets {
             verify_isolated(initial, name, target, &quarantine, quarantine_identity)?;
         }
@@ -500,9 +540,9 @@ fn selective_prune(
         // metadata after validating it, never a recorded working directory.
         // This is not a lock against concurrent writers holding open files.
         for (name, target) in &initial.targets {
-            verify_remaining(initial, age, allow_squash, single_review)?;
+            verify_remaining(initial, age, allow_squash, force)?;
             verify_isolated(initial, name, target, &quarantine, quarantine_identity)?;
-            if single_review
+            if force
                 && giclean::agents::inspect(
                     &target.workpath,
                     &[&giclean::agents::codex::CodexDetector],
@@ -512,7 +552,7 @@ fn selective_prune(
             {
                 return Err("active agent reference; isolated registration retained".into());
             }
-            if single_review {
+            if force {
                 verify_isolated(initial, name, target, &quarantine, quarantine_identity)?;
             }
             fs::remove_dir_all(quarantine.join(name)).map_err(|e| e.to_string())?;
@@ -537,7 +577,7 @@ fn verify_remaining(
     initial: &Snapshot,
     age: Duration,
     allow_squash: bool,
-    single_review: bool,
+    force: bool,
 ) -> Result<(), String> {
     verify_parents(initial)?;
     let current = inspect(age, true, allow_squash)?;
@@ -557,8 +597,7 @@ fn verify_remaining(
         || current.ref_state != initial.ref_state
         || current.remote != initial.remote
         || current.files != expected_files
-        || (!single_review
-            && (current.retained != initial.retained || !current.candidates.is_empty()))
+        || (!force && (current.retained != initial.retained || !current.candidates.is_empty()))
     {
         return Err("repository changed after isolation".into());
     }
@@ -1067,7 +1106,7 @@ fn verify_common(path: &Path, expected: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn verify_metadata(path: &Path, allow_merge: bool) -> Result<(), String> {
+fn verify_metadata(path: &Path, allow_merge: bool) -> crate::review::Inspection<()> {
     // Validate before any command opens this registration as a repository.
     // Per-worktree config is loaded before -c overrides, including includes.
     if path.join("config.worktree").exists() {
@@ -1102,8 +1141,9 @@ fn verify_metadata(path: &Path, allow_merge: bool) -> Result<(), String> {
         .iter()
         .any(|allowed| name == *allowed)
         {
-            return Err(format!(
-                "operation state or unknown registration metadata {name:?}; retained"
+            return Err(crate::review::Rejection::retained(
+                crate::ReasonCode::RegistrationRetained,
+                format!("operation state or unknown registration metadata {name:?}; retained"),
             ));
         }
     }
@@ -1204,12 +1244,15 @@ fn sparse_checkout_only(path: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
-fn verify_worktree_config(path: &Path) -> Result<(), String> {
+fn verify_worktree_config(path: &Path) -> crate::review::Inspection<()> {
     if !fs::symlink_metadata(path)
         .map_err(|e| e.to_string())?
         .is_file()
     {
-        return Err("config.worktree is not a regular file; retained".into());
+        return Err(crate::review::Rejection::retained(
+            crate::ReasonCode::RegistrationRetained,
+            "config.worktree is not a regular file; retained",
+        ));
     }
     // Explicit file scope and --no-includes parse syntax without following any
     // includes. Accept only vetted checkout booleans and inert Codex metadata;
@@ -1237,20 +1280,27 @@ fn verify_worktree_config(path: &Path) -> Result<(), String> {
             key,
             "core.bare" | "core.sparsecheckout" | "core.sparsecheckoutcone" | "index.sparse"
         ) {
-            return Err(format!("unsupported config.worktree key {key:?}; retained"));
+            return Err(crate::review::Rejection::retained(
+                crate::ReasonCode::RegistrationRetained,
+                format!("unsupported config.worktree key {key:?}; retained"),
+            ));
         }
         let value = value.to_ascii_lowercase();
         let boolean = match value.as_str() {
             "true" | "yes" | "on" | "1" => true,
             "false" | "no" | "off" | "0" | "" => false,
             _ => {
-                return Err(format!(
-                    "unverifiable config.worktree boolean {key:?}; retained"
+                return Err(crate::review::Rejection::retained(
+                    crate::ReasonCode::RegistrationRetained,
+                    format!("unverifiable config.worktree boolean {key:?}; retained"),
                 ));
             }
         };
         if key == "core.bare" && boolean {
-            return Err("bare config.worktree cannot be verified; retained".into());
+            return Err(crate::review::Rejection::retained(
+                crate::ReasonCode::RegistrationRetained,
+                "bare config.worktree cannot be verified; retained",
+            ));
         }
     }
     Ok(())
