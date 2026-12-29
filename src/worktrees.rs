@@ -557,7 +557,11 @@ fn latest_modified(path: &Path, skip_git: bool) -> Result<SystemTime, String> {
     while let Some(entry) = pending.pop() {
         let metadata = fs::symlink_metadata(&entry)
             .map_err(|e| format!("cannot inspect {}: {e}", entry.display()))?;
-        latest = latest.max(modified(&entry)?);
+        latest = latest.max(
+            metadata
+                .modified()
+                .map_err(|e| format!("cannot read activity time for {}: {e}", entry.display()))?,
+        );
         if metadata.is_dir() {
             for child in fs::read_dir(&entry)
                 .map_err(|e| format!("cannot inspect {}: {e}", entry.display()))?
@@ -793,8 +797,26 @@ pub fn clean_all(
                 report,
             )?
         } else {
-            execute(
-                age,
+            let (progress, inspection) =
+                prepare_worktrees(age, include_detached, ignored_policy, report)?;
+            // If there are no stale registrations, no mutation needs to occur
+            // between planning and live cleanup. Reuse the same initial
+            // inspection and the usual final per-worktree safety checks.
+            if !crate::worktree_prune::has_prunable()? {
+                return execute_inspection(
+                    inspection,
+                    progress,
+                    false,
+                    include_detached,
+                    ignored_policy,
+                    None,
+                    out,
+                    report,
+                );
+            }
+            execute_inspection(
+                inspection,
+                progress,
                 true,
                 include_detached,
                 ignored_policy,
@@ -882,6 +904,25 @@ pub(super) fn execute(
     out: &mut impl Write,
     report: &mut RunReport,
 ) -> Result<ExitCode, String> {
+    let (progress, inspection) = prepare_worktrees(age, include_detached, ignored_policy, report)?;
+    execute_inspection(
+        inspection,
+        progress,
+        dry_run,
+        include_detached,
+        ignored_policy,
+        selected,
+        out,
+        report,
+    )
+}
+
+fn prepare_worktrees(
+    age: Duration,
+    include_detached: bool,
+    ignored_policy: &IgnoredPolicy,
+    report: &mut RunReport,
+) -> Result<(Progress, WorktreeInspection), String> {
     let progress = Progress::start("Checking worktrees...");
     if git_text(&["rev-parse", "--is-inside-work-tree"], &progress)?.trim() != "true" {
         return Err("run this command inside a Git working tree".into());
@@ -911,6 +952,20 @@ pub(super) fn execute(
             report,
         );
     }
+    Ok((progress, inspection))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_inspection(
+    inspection: WorktreeInspection,
+    progress: Progress,
+    dry_run: bool,
+    include_detached: bool,
+    ignored_policy: &IgnoredPolicy,
+    selected: Option<&[crate::Target]>,
+    out: &mut impl Write,
+    report: &mut RunReport,
+) -> Result<ExitCode, String> {
     let cutoff = inspection.cutoff;
     if cutoff.is_none() {
         progress.finish();

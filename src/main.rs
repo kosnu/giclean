@@ -895,7 +895,14 @@ fn branch_snapshot(
     }
     let reference = name.map_or_else(|| "refs/heads/".to_owned(), |n| format!("refs/heads/{n}"));
     args.push(&reference);
-    let output = git_text(&args, progress)?;
+    read_branch_snapshot(&args, progress)
+}
+
+fn read_branch_snapshot(
+    args: &[&str],
+    progress: &Progress,
+) -> Result<BTreeMap<String, Branch>, String> {
+    let output = git_text(args, progress)?;
     let mut branches = BTreeMap::new();
     for line in output.lines() {
         let fields: Vec<_> = line.split('\t').collect();
@@ -1107,6 +1114,29 @@ fn execute_branch_batch(
     report: &mut RunReport,
     results: &mut Vec<String>,
 ) -> Result<bool, String> {
+    // A preview has no writes: recheck all exact candidate refs in one
+    // bounded Git snapshot instead of launching a process for each row.
+    let preview = if dry_run {
+        let refs: Vec<_> = batch
+            .iter()
+            .map(|branch| format!("refs/heads/{}", branch.name))
+            .collect();
+        let mut args = vec!["for-each-ref", "--sort=refname", BRANCH_FORMAT];
+        args.extend(refs.iter().map(String::as_str));
+        let latest = read_branch_snapshot(&args, progress).inspect_err(|error| {
+            for decision in &mut report.decisions {
+                if batch
+                    .iter()
+                    .any(|branch| decision.target == branch.target())
+                {
+                    decision.inspection_failed(error.clone());
+                }
+            }
+        })?;
+        Some(latest)
+    } else {
+        None
+    };
     let mut failed = false;
     let batch_failure = if dry_run {
         None
@@ -1132,9 +1162,15 @@ fn execute_branch_batch(
             .expect("candidate has a decision");
         // Recheck each branch immediately before acting, including changes made after
         // the remote query. Git also refuses to delete branches checked out in worktrees.
-        let latest = branch_snapshot(None, Some(name), progress).inspect_err(|error| {
-            decision.inspection_failed(error.clone());
-        })?;
+        let individual;
+        let latest = if let Some(preview) = &preview {
+            preview
+        } else {
+            individual = branch_snapshot(None, Some(name), progress).inspect_err(|error| {
+                decision.inspection_failed(error.clone());
+            })?;
+            &individual
+        };
         // A failed batch may have removed refs before branch-config cleanup
         // failed. Preserve those failure rows instead of silently losing them.
         let Some(current) = latest.get(name) else {

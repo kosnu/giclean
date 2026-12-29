@@ -1721,7 +1721,7 @@ mod unix {
     }
 
     #[test]
-    fn bulk_dry_run_keeps_individual_validation_and_all_refs() {
+    fn bulk_dry_run_rechecks_batch_and_keeps_all_refs() {
         let repo = Repo::new();
         for name in ["a", "z"] {
             repo.git(&["branch", name]);
@@ -1734,7 +1734,7 @@ mod unix {
         assert_eq!(text(&output.stdout), "candidate: a\ncandidate: z");
         assert_eq!(repo.git(&["show-ref"]), before);
         let calls = fs::read_to_string(repo.root.join("calls")).unwrap();
-        assert_eq!(calls.lines().filter(|c| *c == "for-each-ref").count(), 4);
+        assert_eq!(calls.lines().filter(|c| *c == "for-each-ref").count(), 3);
     }
 
     #[test]
@@ -2450,6 +2450,30 @@ mod unix {
         assert_eq!(
             repo.git(&["rev-parse", "moving"]),
             repo.git(&["rev-parse", "main"])
+        );
+    }
+
+    #[test]
+    fn dry_run_rechecks_candidate_batch_and_omits_changed_tips() {
+        let repo = Repo::new();
+        repo.git(&["branch", "moving"]);
+        repo.git(&["branch", "stable"]);
+        let old = repo.git(&["rev-parse", "HEAD"]);
+        repo.git(&["commit", "--allow-empty", "-m", "new base"]);
+        repo.git(&["push", "origin", "main"]);
+        let hook = format!(
+            r#"if [ "$1" = for-each-ref ] && [ "${{4:-}}" = refs/heads/moving ]; then
+"$real_git" update-ref refs/heads/moving main {old}
+fi"#
+        );
+        let output = shim_preview(&repo, &hook).output().unwrap();
+        assert_success(&output);
+        assert_eq!(text(&output.stdout), "candidate: stable");
+        assert!(repo.exists("moving") && repo.exists("stable"));
+        let calls = fs::read_to_string(repo.root.join("calls")).unwrap();
+        assert_eq!(
+            calls.lines().filter(|line| *line == "for-each-ref").count(),
+            3
         );
     }
 
