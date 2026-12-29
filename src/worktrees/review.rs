@@ -151,6 +151,25 @@ fn review_snapshot(
     })
 }
 
+// Resolve existing path components using the filesystem, not lexical ".." folding.
+// Only append missing normal components; a dangling symlink or unreadable path
+// cannot establish the identity of a stale registration.
+fn selection_path(path: &Path) -> Option<PathBuf> {
+    match fs::canonicalize(path) {
+        Ok(path) => Some(path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if !fs::symlink_metadata(path)
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+            {
+                return None;
+            }
+            let name = path.file_name()?;
+            Some(selection_path(path.parent()?)?.join(name))
+        }
+        Err(_) => None,
+    }
+}
+
 pub(crate) fn force(
     requested: Option<&Path>,
     age: Duration,
@@ -162,7 +181,7 @@ pub(crate) fn force(
 ) -> Result<ExitCode, String> {
     let (combined, dry_run) = mode;
     let progress = Progress::start("Checking force worktree targets...");
-    let trees = snapshot(include_detached, &progress)?;
+    let mut trees = snapshot(include_detached, &progress)?;
     let requested = requested
         .map(|path| {
             if path.is_absolute() {
@@ -174,21 +193,26 @@ pub(crate) fn force(
             }
         })
         .transpose()?;
-    let mut selected = Vec::new();
-    let mut stale_selected = false;
-    for tree in &trees {
-        if requested.as_ref().is_some_and(|path| {
-            path != &tree.path
-                && !fs::canonicalize(path)
-                    .ok()
-                    .zip(fs::canonicalize(&tree.path).ok())
-                    .is_some_and(|(a, b)| a == b)
-        }) {
-            continue;
+    if let Some(path) = &requested {
+        let resolved = selection_path(path);
+        trees.retain(|tree| {
+            path == &tree.path
+                || resolved
+                    .as_ref()
+                    .is_some_and(|path| selection_path(&tree.path).as_ref() == Some(path))
+        });
+        match trees.len() {
+            0 => return Err("worktree not registered; retained".into()),
+            1 => {}
+            _ => return Err("ambiguous worktree path; retained".into()),
         }
+    }
+    let mut selected = Vec::new();
+    let mut stale_selected = None;
+    for tree in &trees {
         if tree.protections.contains(&ReasonCode::PrunableWorktree) {
             if requested.is_some() {
-                stale_selected = true;
+                stale_selected = Some(tree.path.as_path());
             }
             continue;
         }
@@ -208,17 +232,14 @@ pub(crate) fn force(
         }
     }
     progress.finish();
-    if requested.is_some() && selected.is_empty() && !stale_selected {
-        return Err("worktree not registered; retained".into());
-    }
-    if stale_selected && !combined {
+    if stale_selected.is_some() && !combined {
         return Err("stale registration excluded by --existing-only".into());
     }
-    if combined && (requested.is_none() || stale_selected) {
+    if combined && (requested.is_none() || stale_selected.is_some()) {
         let _ = crate::worktree_prune::force_registrations(
             age,
             None,
-            requested.as_deref(),
+            stale_selected,
             dry_run,
             out,
             report,

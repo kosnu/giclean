@@ -1155,7 +1155,30 @@ fn force_combined_targets_only_the_named_stale_path_and_supports_json() {
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].get("outcome").string(), "candidate");
     assert!(first.exists() && second.exists());
-    let output = checked(repo.wt_cli().args(args));
+    let relative_args = ["wt", "--force", "../first", "--format", "json"];
+    let relative_preview = checked(repo.wt_cli().args(relative_args).arg("--dry-run"));
+    assert_eq!(
+        json_support::parse(&relative_preview.stdout).get("executions"),
+        json.get("executions")
+    );
+    assert!(first.exists() && second.exists());
+    // A symlink followed by ".." must resolve through its actual parent.
+    let directory = repo.root.join("directory");
+    fs::create_dir(&directory).unwrap();
+    std::os::unix::fs::symlink(&directory, repo.work.join("alias")).unwrap();
+    let alias_preview = checked(repo.wt_cli().args([
+        "wt",
+        "--force",
+        "alias/../first",
+        "--format",
+        "json",
+        "--dry-run",
+    ]));
+    assert_eq!(
+        json_support::parse(&alias_preview.stdout).get("executions"),
+        json.get("executions")
+    );
+    let output = checked(repo.wt_cli().args(relative_args));
     let json = json_support::parse(&output.stdout);
     assert_eq!(
         json.get("executions").array()[0].get("outcome").string(),
