@@ -12,6 +12,7 @@ struct ReviewSnapshot {
     merged_at: SystemTime,
     latest_activity: SystemTime,
     agent: Option<String>,
+    detail: Option<String>,
     summary: crate::review::CommitSummary,
 }
 
@@ -120,10 +121,13 @@ fn review_snapshot(
         &mut decision,
     )?;
     if reason != ReasonCode::InactiveMerged {
-        let detail = format!(
+        let mut detail = format!(
             "{}; only agent uncertainty can be overridden; retained",
             reason.as_str()
         );
+        if let Some(observation) = decision.detail {
+            detail.push_str(&format!("; {observation}"));
+        }
         return Err(match reason {
             ReasonCode::StateChanged
             | ReasonCode::TargetMissing
@@ -147,6 +151,7 @@ fn review_snapshot(
             .latest_activity
             .ok_or("missing activity proof")?,
         agent,
+        detail: decision.detail,
         summary,
     })
 }
@@ -279,12 +284,17 @@ fn force_one(
         ReasonCode::ForceAllowed
     };
     let mut decision = Decision::new(target.clone(), reason);
-    decision.detail = initial.agent.clone();
+    decision.detail = initial.detail.clone();
     decision.evidence.merged_at = Some(initial.merged_at);
     decision.evidence.latest_activity = Some(initial.latest_activity);
     report.record(decision);
     writeln!(out, "Worktree {:?}, branch {:?}, HEAD {}\nLatest origin/{}: {}\nVerified merge and age; Git safety checks passed. Agent observation: {}\nDeletion scope: worktree directory and its registration; branch and remote remain.\nWARNING: agent usage may be unknown; confirm no session/process needs this directory. Permitted ignored files are also removed; unreferenced detached commits may become unreachable.", initial.tree.path, initial.tree.branch, initial.tree.oid, initial.remote.0, initial.remote.1, initial.agent.as_deref().unwrap_or("not verified")).map_err(|e| e.to_string())?;
     initial.summary.print(out).map_err(|e| e.to_string())?;
+    if initial.detail != initial.agent
+        && let Some(detail) = &initial.detail
+    {
+        writeln!(out, "{detail}").map_err(|e| e.to_string())?;
+    }
     if dry_run {
         record_outcome(&mut report.results, &target, Outcome::Candidate);
         writeln!(out, "Would delete worktree.").map_err(|e| e.to_string())?;
@@ -328,6 +338,17 @@ fn force_one(
     protect_with_agents(&initial.tree, &mut check);
     if check.reason == ReasonCode::AgentActive
         || check.detail != initial.agent
+        || (matches.auto_enabled
+            && (recheck_automatic(
+                &initial.root,
+                main,
+                ignored_policy,
+                &progress,
+                &mut check,
+                &mut matches,
+            )?
+            .is_some()
+                || activity(&initial.root, &progress)? != initial.latest_activity))
         || ignored::recheck_copies(&initial.root, main, &matches).is_err()
     {
         return Err("worktree agent usage or ignored files changed; nothing deleted".into());
