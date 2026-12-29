@@ -280,6 +280,18 @@ fn codex_home_protection_is_inherited_by_batch_wt() {
     assert!(!repo.root.join("gh-calls").exists());
 }
 
+// Desktop helpers and the app server can start at the filesystem root.
+fn desktop_processes(repo: &Repo) {
+    fs::write(
+        repo.root.join("ps-fixture"),
+        "1 codex\n2 ps\n3 Codex (Aperitif)\n4 Codex (Aperitif Renderer)\n5 codex\n6 codex-code-mode-host\n",
+    )
+    .unwrap();
+    for pid in 3..=6 {
+        fs::write(repo.root.join(format!("cwd-fixture-{pid}")), "/").unwrap();
+    }
+}
+
 fn index_paths(repo: &Repo, home: &Path, paths: &[&Path]) {
     fn hex(path: &Path) -> String {
         path.as_os_str()
@@ -323,6 +335,7 @@ fn assert_agent(output: &Output, tree: &Path, reason: &str, detail: &str, outcom
 #[test]
 fn codex_observations_distinguish_worktree_paths_and_preserve_git_checks() {
     let repo = Repo::wt();
+    desktop_processes(&repo);
     let (tip, merge, active) = repo.topic("active", Some("merge"));
     repo.pr(&tip, "active", &merge, old_time());
     let (tip, merge, historical) = repo.topic("history", Some("merge"));
@@ -396,6 +409,7 @@ fn completed_local_process_census_without_codex_allows_git_checks_despite_histor
 #[test]
 fn incomplete_index_or_failed_live_observation_keeps_worktree() {
     let repo = Repo::wt();
+    desktop_processes(&repo);
     let (tip, merged, tree) = repo.topic("clear", Some("merge"));
     repo.pr(&tip, "clear", &merged, old_time());
     let home = repo.root.join(".codex");
@@ -414,6 +428,28 @@ fn incomplete_index_or_failed_live_observation_keeps_worktree() {
         "not_attempted",
     );
     fs::remove_file(extra).unwrap();
+    // A non-root ancestor is still an ambiguous workspace reference.
+    let helper = repo.root.join("cwd-fixture-3");
+    fs::write(&helper, repo.root.as_os_str().as_encoded_bytes()).unwrap();
+    let output = repo
+        .wt_cli()
+        .args(["wt", "--existing-only", "-d", "3", "--format", "json"])
+        .output()
+        .unwrap();
+    assert_unknown(
+        &output,
+        &tree,
+        "codex: incomplete_coverage",
+        "not_attempted",
+    );
+    fs::remove_file(&helper).unwrap();
+    let output = repo
+        .wt_cli()
+        .args(["wt", "--existing-only", "-d", "3", "--format", "json"])
+        .output()
+        .unwrap();
+    assert_unknown(&output, &tree, "codex: read_failed", "not_attempted");
+    fs::write(&helper, "/").unwrap();
     for failure in ["ps-failed", "lsof-failed", "index-failed"] {
         let marker = repo.root.join(failure);
         fs::write(&marker, "").unwrap();
@@ -455,6 +491,7 @@ fn codex_becoming_active_during_git_checks_vetoes_candidate_and_deletion() {
 #[test]
 fn batch_wt_json_reports_agent_reasons_per_repository() {
     let repo = Repo::wt();
+    desktop_processes(&repo);
     let (tip, merged, active) = repo.topic("active", Some("merge"));
     repo.pr(&tip, "active", &merged, old_time());
     let (tip, merged, clear) = repo.topic("clear", Some("merge"));
