@@ -1249,6 +1249,29 @@ fn worktree_default_execution_and_registration_only_remain_distinct() {
 }
 
 #[test]
+fn combined_without_stale_registrations_reuses_plan_but_rechecks_locks() {
+    let repo = Repo::wt();
+    let (tip, merged, live) = repo.topic("topic", Some("merge"));
+    repo.pr(&tip, "topic", &merged, old_time());
+    let (tip, merged, locked) = repo.topic("locked", Some("merge"));
+    repo.pr(&tip, "locked", &merged, old_time());
+    repo.git_wrapper(&format!(
+        r#"case "$*" in *'worktree prune --dry-run'*)
+git worktree lock {}
+;; esac"#,
+        quote(&locked),
+    ));
+    let output = checked(repo.wt_cli().args(["wt", "-d", "3"]));
+    assert!(
+        !live.exists() && locked.exists(),
+        "{}",
+        text(&output.stdout)
+    );
+    let calls = fs::read_to_string(repo.root.join("gh-calls")).unwrap();
+    assert_eq!(calls.lines().count(), 2, "{calls}");
+}
+
+#[test]
 fn combined_cleanup_stops_before_live_deletion_on_structural_prune_failure() {
     let repo = Repo::wt();
     let (tip, merged, live) = repo.topic("topic", Some("merge"));

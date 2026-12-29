@@ -126,26 +126,47 @@ class Repository:
         return seconds
 
 
+def measure_pairs(repo, case, baseline, candidate, commands, samples, timings):
+    for _ in range(samples):
+        index = len(timings["baseline"])
+        order = [("baseline", baseline), ("candidate", candidate)]
+        for label, binary in order if index % 2 == 0 else reversed(order):
+            timings[label].append(repo.measure(binary, case, commands[binary]))
+
+
+def summarize(case, timings):
+    before = statistics.median(timings["baseline"])
+    after = statistics.median(timings["candidate"])
+    return dict(case=case[0], baseline_seconds=before, candidate_seconds=after,
+                change_percent=(after / before - 1) * 100,
+                regressed=regressed(before, after), samples=timings)
+
+
+def compare_case(repo, case, baseline, candidate, commands, samples):
+    repo.configure(case[1])
+    # Warm up twice in balanced order, then keep all measured pairs.
+    for binary in (baseline, candidate, candidate, baseline):
+        repo.measure(binary, case, commands[binary])
+    timings = {"baseline": [], "candidate": []}
+    measure_pairs(repo, case, baseline, candidate, commands, samples, timings)
+    first = summarize(case, timings)
+    if first["regressed"]:
+        # A short CLI can be descheduled for longer than its actual runtime.
+        # Confirm apparent regressions with another balanced block, retaining
+        # every original sample rather than choosing the better run.
+        measure_pairs(repo, case, baseline, candidate, commands, samples, timings)
+    result = summarize(case, timings)
+    result["initial_regressed"] = first["regressed"]
+    return result
+
+
 def compare(baseline, candidate, samples):
     results = []
     with tempfile.TemporaryDirectory(prefix="giclean-performance-") as directory:
         repo = Repository(Path(directory))
         commands = {binary: repo.cleanup_args(binary) for binary in (baseline, candidate)}
         for case in repo.cases():
-            repo.configure(case[1])
-            # Warm up twice in balanced order, then keep all measured pairs.
-            for binary in (baseline, candidate, candidate, baseline):
-                repo.measure(binary, case, commands[binary])
-            timings = {"baseline": [], "candidate": []}
-            for sample in range(samples):
-                order = [("baseline", baseline), ("candidate", candidate)]
-                for label, binary in order if sample % 2 == 0 else reversed(order):
-                    timings[label].append(repo.measure(binary, case, commands[binary]))
-            before = statistics.median(timings["baseline"])
-            after = statistics.median(timings["candidate"])
-            results.append(dict(case=case[0], baseline_seconds=before, candidate_seconds=after,
-                                change_percent=(after / before - 1) * 100,
-                                regressed=regressed(before, after), samples=timings))
+            results.append(compare_case(repo, case, baseline, candidate, commands, samples))
     return results
 
 
@@ -165,11 +186,11 @@ def main():
                   threshold="median increase >30% AND >30ms", results=results)
     args.output.write_text(json.dumps(report, indent=2) + "\n")
     table = ["### Wall-clock performance", "",
-             "Failure: median increases by more than 30% AND 30ms. Local origin; network excluded.", "",
-             "| Case | Baseline | Candidate | Change | Result |", "| --- | ---: | ---: | ---: | --- |"]
+             "Failure: median increases by more than 30% AND 30ms. Any initial failure is confirmed with a second balanced block; all samples contribute. Local origin; network excluded.", "",
+             "| Case | Baseline | Candidate | Change | Pairs | Result |", "| --- | ---: | ---: | ---: | ---: | --- |"]
     for row in results:
         table.append(f"| {row['case']} | {row['baseline_seconds']:.3f}s | "
-                     f"{row['candidate_seconds']:.3f}s | {row['change_percent']:+.1f}% | "
+                     f"{row['candidate_seconds']:.3f}s | {row['change_percent']:+.1f}% | {len(row['samples']['baseline'])} | "
                      f"{'FAIL' if row['regressed'] else 'PASS'} |")
     summary = "\n".join(table) + "\n"
     print(summary)

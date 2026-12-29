@@ -671,10 +671,17 @@ struct Snapshot {
 }
 
 fn inspect(age: Duration, keep_contents: bool, allow_squash: bool) -> Result<Snapshot, String> {
-    let common = git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
-    if git(&["rev-parse", "--is-shallow-repository"])?.trim() != "false"
-        || Path::new(common.trim()).join("info/grafts").exists()
-    {
+    let repository = git(&[
+        "rev-parse",
+        "--is-shallow-repository",
+        "--path-format=absolute",
+        "--git-common-dir",
+    ])?;
+    // The first field is scalar; the remainder is the exact Git path.
+    let (shallow, common) = repository
+        .split_once('\n')
+        .ok_or("invalid repository metadata")?;
+    if shallow != "false" || Path::new(common.trim()).join("info/grafts").exists() {
         return Err("shallow or grafted history cannot verify retention; nothing pruned".into());
     }
     // Only the explicit opt-in requires a remote. Re-query on each verification
@@ -688,7 +695,18 @@ fn inspect(age: Duration, keep_contents: bool, allow_squash: bool) -> Result<Sna
     let common_path = fs::canonicalize(common.trim()).map_err(|e| e.to_string())?;
     let admin = common_path.join("worktrees");
     let list = git(&["worktree", "list", "--porcelain", "-z"])?;
-    let refs = git(&["for-each-ref", "--format=%(refname)"])?;
+    // Reachability inputs and the recheck fingerprint must refer to the
+    // same snapshot. Obtain both from one ref enumeration.
+    let ref_state = git(&["for-each-ref", "--format=%(refname)%09%(objectname)"])?;
+    let mut refs = String::new();
+    for row in ref_state.lines() {
+        let (name, oid) = row.split_once('\t').ok_or("invalid ref state")?;
+        if !name.starts_with("refs/") || !crate::valid_oid(oid) {
+            return Err("invalid ref state".into());
+        }
+        refs.push_str(name);
+        refs.push('\n');
+    }
     let mut result = Snapshot {
         registrations: BTreeMap::new(),
         candidates: BTreeSet::new(),
@@ -700,7 +718,7 @@ fn inspect(age: Duration, keep_contents: bool, allow_squash: bool) -> Result<Sna
         parent_identities: None,
         files: vec![],
         refs,
-        ref_state: git(&["for-each-ref", "--format=%(refname)%09%(objectname)"])?,
+        ref_state,
         list: list.clone(),
         after_list: String::new(),
         preview: String::new(),

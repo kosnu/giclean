@@ -2,7 +2,7 @@ import tempfile
 from pathlib import Path
 import unittest
 
-from check_performance import Repository, regressed
+from check_performance import Repository, compare_case, regressed
 
 
 class PerformanceTests(unittest.TestCase):
@@ -14,6 +14,27 @@ class PerformanceTests(unittest.TestCase):
         self.assertFalse(regressed(1.000, 1.200))  # Big absolute change, small percentage.
         self.assertTrue(regressed(1.000, 1.301))
         self.assertFalse(regressed(1.000, 0.900))
+
+    def test_regression_confirmation_keeps_original_samples_and_threshold(self):
+        class TimedRepository:
+            def __init__(self, second):
+                self.times = {
+                    "baseline": iter([0.1] * 10),
+                    "candidate": iter([0.1] * 2 + [0.16] * 4 + [second] * 4),
+                }
+
+            def configure(self, _):
+                pass
+
+            def measure(self, binary, *_):
+                return next(self.times[binary])
+
+        for second, expected in [(0.16, True), (0.09, False)]:
+            result = compare_case(TimedRepository(second), ("test", None), "baseline",
+                                  "candidate", {"baseline": [], "candidate": []}, 4)
+            self.assertTrue(result["initial_regressed"])
+            self.assertEqual(result["regressed"], expected)
+            self.assertEqual(result["samples"]["candidate"], [0.16] * 4 + [second] * 4)
 
     def test_success_exit_without_deleting_is_rejected(self):
         with tempfile.TemporaryDirectory(prefix="giclean-performance-test-") as directory:
