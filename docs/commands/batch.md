@@ -1,5 +1,9 @@
 # batch: 複数リポジトリをまとめて整理する
 
+日本語 | [English](batch.en.md)
+
+**既定では確認なしで削除します。** 一部のリポジトリで失敗しても、他のリポジトリでは削除される場合があります。先に `--dry-run` で範囲を確認してください。
+
 ```sh
 giclean batch br --dry-run --explain ~/dev              # 候補と保持理由を確認
 giclean batch br ~/dev                        # 確認なしで削除
@@ -9,7 +13,7 @@ giclean batch wt --days 3 --existing-only --dry-run ~/dev # 実体のみ
 giclean batch wt --days 3 --use-ignored-policy --dry-run ~/dev
 ```
 
-既定で実行、`--dry-run` は確認のみ。各リポジトリに [br](br.md) / [wt](wt.md) の保護条件を適用し、自動 fetch はしません。
+各リポジトリに [br](br.md) / [wt](wt.md) の保護条件を適用し、自動 fetch はしません。
 
 `batch wt` は実体と消失登録を対象にし、`--existing-only` で実体のみに限定します。実体の整理には github.com の `origin` と認証済み `gh` が必要です。旧 `--execute`、`--include-registrations` は廃止しました。
 
@@ -27,7 +31,7 @@ giclean batch wt --days 3 --use-ignored-policy --dry-run ~/dev
 - シンボリックリンクをたどらず、bare リポジトリは処理しません。
 - 同じリポジトリの worktree は重複して処理しません。探索範囲内の主 worktree を優先しますが、現在いる worktree の保護は維持します。
 - `wt` の `--include-detached` / `--no-include-detached` は使えます。`br`・`wt` とも `--format json` で [リポジトリごとの判定と実行結果](../json-output.md#batch-の-json) を取得できます。
-- ignored 許可は既定で無効。`--use-ignored-policy` でグローバルとリポジトリ別の ignored 設定を適用し、CLI での明示許可も追加できます。[許可条件](wt.md#ignored-ファイルを許可する場合)は各リポジトリで独立に検査します。
+- ignored 許可は既定で無効。`--use-ignored-policy` でグローバルとリポジトリ別の ignored 設定 を適用し、CLI での明示許可も追加できます。[許可条件](wt.md#ignored-ファイルを許可する場合)は各リポジトリで独立に検査します。
 
 - `--interactive`、個別破棄、履歴損失の許可は単体コマンドで実行してください。
 
@@ -40,17 +44,17 @@ giclean repos ~/dev --max-depth 4 --exclude node_modules --exclude vendor
 giclean repos ~/dev/project-a ~/dev/project-b --max-depth 0
 ```
 
-入れ子のリポジトリも探索します。指定ルートにも除外を適用し、symlink・.git 内部・bare 内部はたどりません。symlink を直接指定するとエラー（親パスは通常解決）。共通 Git ディレクトリで重複排除し、主 worktree を優先、範囲外なら linked worktree を代表表示します。bare は `bare:` と表示します。
+入れ子も探索し、指定ルートにも除外を適用します。symlink、`.git` 内部、bare 内部はたどりません。ルート自体が symlink ならエラーです。親パスは通常どおり解決します。
+
+共通 Git ディレクトリごとに主 worktree を表示します。範囲外なら linked worktree を表示します。bare には `bare:` が付きます。
 
 パスは制御文字をエスケープした引用符付き表記で出力します。探索エラーは標準エラーへ出力し、他のルートの探索を続けて終了コード 1 を返します。`--format json` で [JSON 出力](../json-output.md)を利用できます。
 
 ## 出力と失敗時の動作
 
-結果はリポジトリごとに表示し、最後に成功・失敗・スキップ数を表示します。探索エラーは標準エラーに出ます。対象が0件でも正常終了です。
+リポジトリごとの結果と成功・失敗・スキップの件数を表示します。対象がなくても正常終了です。探索エラーは標準エラーに出ます。**削除は取り消せません。** 実行後に各結果を確認してください。
 
-**途中で失敗しても、他のリポジトリでは削除される場合があります。成功済みの削除は取り消しません。** 対象範囲を dry-run で確認し、実行後はリポジトリごとの結果を確認してください。
-
-別のリポジトリへ誤操作するおそれのある Git 環境変数（`GIT_DIR`・`GIT_WORK_TREE` など）が設定されている場合は、探索・削除前に中止します。エラーに示された設定を確認してください。通常の Git グローバル設定、認証・SSH 設定は引き継ぎます。
+`GIT_DIR` や `GIT_WORK_TREE` など、操作先を変える環境変数があると探索前に停止します。通常の Git グローバル設定、認証、SSH 設定は引き継ぎます。
 
 終了コードは全処理成功が `0`、探索または整理の失敗が `1`、引数不正が `2` です。
 

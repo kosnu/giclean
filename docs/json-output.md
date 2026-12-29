@@ -1,6 +1,10 @@
 # JSON 出力（schema version 1）
 
-`br`、`wt`、`wt prune`、`batch br`、`batch wt`、`repos` で `--format json` を指定できます。`--format text` は従来のテキスト出力です。省略時は [設定ファイル](configuration.md) の `format` を使用し、未設定なら `text` です。明示した CLI の値が優先されます。help・version・対話選択・個別確認には設定を適用しません。追加の実行時依存はありません。
+日本語 | [English](json-output.en.md)
+
+`br`、`wt`、`wt prune`、`batch br`、`batch wt`、`repos` は `--format json` と `--format text` に対応します。CLI、[設定ファイル](configuration.md)の `format`、既定値 `text` の順で優先します。ヘルプ、バージョン、対話選択、個別確認では設定を無視します。追加の依存は不要です。
+
+**`--format json` は削除を止めません。** 候補の確認には `--dry-run` を指定します。
 
 ```sh
 giclean br --dry-run --format json
@@ -13,7 +17,7 @@ giclean wt prune -d 7 --dry-run --format json
 
 ## 出力と終了状態
 
-stdout は UTF-8 JSON object 1個と改行のみ。候補なし・途中失敗でも収集済みの結果を返します。一括強制削除の保護対象は `skipped`、検査失敗は `inspection_failed`（削除未実行）と全体エラーで区別します。進捗・診断は stderr へ。強制終了や出力先の書き込み失敗では完全な JSON を保証しません。
+標準出力は UTF-8 の JSON オブジェクト1個と改行です。候補なしや途中失敗でも収集済みの結果を返します。強制削除の一括実行では、保護対象は `skipped`、検査失敗は `inspection_failed` と全体エラーで示します。検査失敗時は削除しません。進捗・診断は標準エラーに出ます。強制終了や書き込み失敗で JSON が途切れる場合があります。
 
 - `0`: 正常（候補なし・dry-run 含む）。
 - `1`: 照会・再検査・削除・出力などの失敗。
@@ -61,9 +65,13 @@ OID は Git の object format に従います（長さを SHA-1 に固定しな�
 
 ## 判定と実行結果の読み方
 
-削除成功は `executions[].outcome == "deleted"` で確認します。`deletable` は観測時点の適格性、`candidate` は dry-run の候補です。再検査で判定は更新され、途中中断で配列が不完全になることがあります。不在を成功と解釈しないでください。
+**削除成功を示すのは `executions[].outcome == "deleted"` だけです。**
 
-部分失敗は `success: false` として全結果を保持し、処理全体の中断がなければ `error: null`。参照削除後の設定処理にも失敗し得るため、`failed` は未変更を意味しません。
+- `deletable` は検査時点の判定です。再検査で変わることがあります。
+- `candidate` はプレビューの候補です。中断時に結果が欠けても成功とは限りません。
+- `failed` でも参照削除後に設定処理だけが失敗した可能性があります。
+
+部分失敗でも結果は残ります。`success: false` になり、全体が中断しなければ `error: null` です。
 
 ## reason code
 
@@ -86,10 +94,15 @@ OID は Git の object format に従います（長さを SHA-1 に固定しな�
 
 ## repos の JSON
 
-`giclean repos --format json` は `schema_version: 1`、`command: "repos"`、`success`、`repositories`、`errors` を持つ読み取り専用の JSON object を1個出力します。`repositories[]` は `path`（正規化された絶対パス）と `bare`（真偽値）。`errors[]` は探索に失敗した `path` と `message` です。UTF-8 に変換できないパスは誤った名前に置換せず、エラーとして扱い `errors[].path` は `null` とします。部分失敗でも発見済みのリポジトリを出力し終了コード1を返します。正常終了は0、引数エラーは2です。
+`giclean repos --format json` は読み取り専用です。`schema_version: 1`、`command: "repos"`、`success` と次の配列を返します。
+
+- `repositories[]` は正規化済みの絶対パス `path` と真偽値 `bare` を含みます。
+- `errors[]` は探索に失敗した `path` と `message` を含みます。UTF-8 に変換できない場合は `errors[].path` が `null` になります。
+
+部分失敗でも発見済みのリポジトリを返します。終了コードは成功が `0`、探索失敗が `1`、引数不正が `2` です。
 
 ## 互換性方針
 
-`schema_version` が同じ間は既存の必須フィールドの削除・型変更・意味変更は行いません。任意フィールド、reason code、outcome、対象種別は追加される可能性があります。利用側は未知のフィールドを無視し、未知のコードや種類は保守的に扱ってください。破壊的変更時は `schema_version` を上げます。
+同じ `schema_version` では必須フィールドの有無、型、意味を維持します。破壊的変更時はバージョンを上げます。未知の任意フィールドは無視し、未知の理由コード、結果、対象種別は安全側に扱ってください。
 
-キーの順序、配列の順序、空白、`detail` / `message` の文言、時刻の正確な値は互換性保証に含みません。判定・実行結果は `target` で対応付け、配列の添字で結合しないでください。reason code の代わりに診断文を解析することも避けてください。
+判定と結果は `target` で対応付け、判定には理由コードを使います。キーや配列の順序、空白、`detail` と `message` の文言、時刻の値は保証しません。
