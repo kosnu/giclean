@@ -31,6 +31,7 @@ are skipped. Each repository uses the existing br/wt safety checks, including
 reinspection before deletion, and no automatic fetch. Failures do not stop
 other repositories; any discovery or cleanup failure gives exit status 1.
 Output is grouped by repository.
+wt does not inspect running Codex sessions; use git worktree lock <path> to protect worktrees.
 ";
 
 struct Options {

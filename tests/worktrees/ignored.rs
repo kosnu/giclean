@@ -47,7 +47,6 @@ fn explicit_ignored_paths_preserve_other_safety_checks() {
         "empty-sibling",
         "locked",
         "recent",
-        "codex",
     ] {
         let (repo, tree) = fixture();
         match case {
@@ -72,9 +71,6 @@ fn explicit_ignored_paths_preserve_other_safety_checks() {
                 repo.git(&["worktree", "lock", tree.to_str().unwrap()]);
             }
             "recent" => {}
-            "codex" => {
-                fs::create_dir(repo.root.join("codex-present")).unwrap();
-            }
             _ => unreachable!(),
         }
         repo.age_tree(&tree);
@@ -82,9 +78,6 @@ fn explicit_ignored_paths_preserve_other_safety_checks() {
             set_time(&tree.join("cache/generated/output"), SystemTime::now());
         }
         let mut command = repo.wt_cli();
-        if case == "codex" {
-            command.env("CODEX_HOME", repo.root.join("codex-present"));
-        }
         let output = checked(command.args([
             "wt",
             "--existing-only",
@@ -382,38 +375,6 @@ fn malformed_or_missing_policy_fails_before_deletion() {
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert!(tree.exists());
-}
-
-#[test]
-fn policy_rechecks_copy_after_final_agent_observation() {
-    let (repo, tree, file) = copy_fixture();
-    // The merge lookup occurs after initial local inspection. Observe a clear
-    // agent census, but change the primary copy during that final observation.
-    let home = repo.root.join("codex-present");
-    fs::create_dir(&home).unwrap();
-    executable(
-        &repo.root.join("bin/ps"),
-        &format!(
-            r#"#!/bin/sh
-set -eu
-if [ -s "$TEST_GH_ROOT/gh-calls" ]; then printf 'changed' > {}/.env; fi
-printf '2 ps\n'
-"#,
-            quote(&repo.work)
-        ),
-    );
-    let output = checked(
-        repo.wt_cli()
-            .env("CODEX_HOME", &home)
-            .arg("--config")
-            .arg(&file)
-            .args(["wt", "--existing-only", "-d", "3"])
-            .arg("--explain"),
-    );
-    let out = text(&output.stdout);
-    assert!(tree.exists(), "{out}");
-    assert!(out.contains("different_from_main"), "{out}");
-    assert_eq!(fs::read(repo.work.join(".env")).unwrap(), b"changed");
 }
 
 #[test]

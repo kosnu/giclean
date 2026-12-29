@@ -71,9 +71,7 @@ OID は Git の object format に従います（長さを SHA-1 に固定しな�
 
 保護: `protected_branch`, `branch_in_use`, `symbolic_branch`, `default_branch`, `not_merged`, `main_worktree`, `unborn_head`, `detached_head`, `bare_worktree`, `locked_worktree`, `prunable_worktree`, `current_worktree`, `git_operation`, `index_flags`, `local_changes`, `waiting_period`, `recent_activity`。
 
-不明: `state_changed`, `target_missing`, `path_unavailable`, `no_verified_merge`, `inspection_failed`, `not_inspected`, `agent_unknown`, `registration_retained`。
-
-エージェントの live 参照による保護は `agent_active`、判定不能は `agent_unknown` です。Codex の観測結果は `detail` に `codex: active`、`codex: historical`、`codex: no_reference`、`codex: incomplete_coverage` などの固定分類で表示します。`no_reference` は Git 側の削除許可ではありません。対象範囲と制約は [Codex 保護](agents/codex.md)を参照してください。
+不明: `state_changed`, `target_missing`, `path_unavailable`, `no_verified_merge`, `inspection_failed`, `not_inspected`, `registration_retained`。
 
 実行失敗: `deletion_failed`。処理全体の失敗: `cleanup_failed`。
 

@@ -91,7 +91,6 @@ fn detached_opt_in_keeps_uncertain_and_protected_worktrees() {
         "untracked",
         "ignored",
         "recent",
-        "codex",
     ] {
         let repo = Repo::wt();
         let mode = if matches!(protection, "unmerged" | "different-content") {
@@ -154,9 +153,6 @@ fn detached_opt_in_keeps_uncertain_and_protected_worktrees() {
                 fs::write(repo.work.join(".git/info/exclude"), "ignored\n").unwrap();
                 fs::write(tree.join("ignored"), "local data").unwrap();
             }
-            "codex" => {
-                fs::create_dir(repo.root.join("codex-home")).unwrap();
-            }
             _ => {}
         }
         repo.age_tree(&tree);
@@ -166,9 +162,6 @@ fn detached_opt_in_keeps_uncertain_and_protected_worktrees() {
         let mut command = repo.wt_cli();
         if protection == "current" {
             command.current_dir(&tree);
-        }
-        if protection == "codex" {
-            command.env("CODEX_HOME", repo.root.join("codex-home"));
         }
         let output =
             checked(command.args(["wt", "--existing-only", "-d", "3", "--include-detached"]));
@@ -262,7 +255,7 @@ fn detached_and_allowed_generated_paths_require_both_opt_ins() {
 
 #[test]
 fn detached_with_allowed_generated_paths_still_retains_unsafe_trees() {
-    for protection in ["no-pr", "untracked", "dirty", "nested", "recent", "codex"] {
+    for protection in ["no-pr", "untracked", "dirty", "nested", "recent"] {
         let repo = Repo::wt();
         let (tip, merged, tree) = repo.topic("topic", Some("merge"));
         detach(&repo, &tree);
@@ -276,7 +269,6 @@ fn detached_with_allowed_generated_paths_still_retains_unsafe_trees() {
             "untracked" => fs::write(tree.join("personal"), "keep").unwrap(),
             "dirty" => fs::write(tree.join("topic"), "local change").unwrap(),
             "nested" => fs::create_dir(tree.join("cache/.git")).unwrap(),
-            "codex" => fs::create_dir(repo.root.join("codex-home")).unwrap(),
             _ => {}
         }
         repo.age_tree(&tree);
@@ -284,9 +276,6 @@ fn detached_with_allowed_generated_paths_still_retains_unsafe_trees() {
             set_time(&tree.join("cache/output"), SystemTime::now());
         }
         let mut command = repo.wt_cli();
-        if protection == "codex" {
-            command.env("CODEX_HOME", repo.root.join("codex-home"));
-        }
         let output = checked(command.args([
             "wt",
             "--existing-only",

@@ -13,12 +13,11 @@ pub(super) struct RegistrationReview {
     unmerged: usize,
     merging: bool,
     auto_merge_tree: bool,
-    agent: Option<giclean::agents::Protection>,
 }
 impl RegistrationReview {
     pub(super) fn description(&self) -> String {
         format!(
-            "HEAD {}; {} commits outside retained refs; {} staged/changed paths; {} unmerged index paths; merge operation {}; AUTO_MERGE tree {}; agent usage {}",
+            "HEAD {}; {} commits outside retained refs; {} staged/changed paths; {} unmerged index paths; merge operation {}; AUTO_MERGE tree {}",
             self.head,
             self.unique.len(),
             self.staged,
@@ -33,12 +32,6 @@ impl RegistrationReview {
             } else {
                 "not present"
             },
-            match self.agent {
-                Some(giclean::agents::Protection::Clear) => "no reference observed",
-                Some(giclean::agents::Protection::Active) => "active",
-                Some(giclean::agents::Protection::Unknown) => "unknown",
-                None => "not inspected",
-            }
         )
     }
 }
@@ -196,20 +189,6 @@ pub(super) fn review_target(
     if !merging && (path.join("MERGE_MODE").exists() || auto_merge_tree) {
         return Err("unverifiable merge state; retained".into());
     }
-    let agent = if manual {
-        Some(
-            giclean::agents::inspect(&target.workpath, &[&giclean::agents::codex::CodexDetector])
-                .protection(),
-        )
-    } else {
-        None
-    };
-    if agent == Some(giclean::agents::Protection::Active) {
-        return Err(Rejection::retained(
-            ReasonCode::AgentActive,
-            "active agent reference; retained",
-        ));
-    }
     Ok((
         target,
         RegistrationReview {
@@ -219,7 +198,6 @@ pub(super) fn review_target(
             unmerged,
             merging,
             auto_merge_tree,
-            agent,
         },
     ))
 }

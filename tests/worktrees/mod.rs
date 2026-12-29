@@ -60,41 +60,6 @@ impl Repo {
             &repo.root.join("bin/gh"),
             "#!/bin/sh\nset -eu\nprintf '%s\\n' \"$*\" >> \"$TEST_GH_ROOT/gh-calls\"\nif [ -f \"$TEST_GH_ROOT/gh-action\" ]; then /bin/sh \"$TEST_GH_ROOT/gh-action\"; fi\nif [ -f \"$TEST_GH_ROOT/gh-fail\" ]; then exit 1; fi\nfor arg do\n case \"$arg\" in repos/test/repo/commits/*/pulls\\?per_page=100) oid=${arg#repos/test/repo/commits/}; oid=${oid%/pulls*};; esac\ndone\nif [ -f \"$TEST_GH_ROOT/pr/$oid\" ]; then /bin/cat \"$TEST_GH_ROOT/pr/$oid\"; fi\n",
         );
-        // Isolate every observation from the real user's process / Codex state.
-        executable(
-            &repo.root.join("bin/ps"),
-            r#"#!/bin/sh
-set -eu
-if [ -f "$TEST_GH_ROOT/ps-failed" ]; then exit 1; fi
-if [ -f "$TEST_GH_ROOT/ps-fixture" ]; then cat "$TEST_GH_ROOT/ps-fixture"; else printf '1 codex\n2 ps\n'; fi
-"#,
-        );
-        executable(
-            &repo.root.join("bin/lsof"),
-            r#"#!/bin/sh
-set -eu
-if [ -f "$TEST_GH_ROOT/lsof-failed" ]; then exit 1; fi
-pid=$3
-if [ -f "$TEST_GH_ROOT/cwd-fixture-$pid" ]; then cwd=$(cat "$TEST_GH_ROOT/cwd-fixture-$pid")
-elif [ "$pid" = 1 ]; then cwd=$(cat "$TEST_GH_ROOT/cwd-fixture")
-else exit 1
-fi
-printf 'p%s\000\nfcwd\000n%s\000\n' "$pid" "$cwd"
-"#,
-        );
-        fs::write(
-            repo.root.join("cwd-fixture"),
-            repo.work.as_os_str().as_encoded_bytes(),
-        )
-        .unwrap();
-        executable(
-            &repo.root.join("bin/sqlite3"),
-            r#"#!/bin/sh
-set -eu
-if [ -f "$TEST_GH_ROOT/index-failed" ]; then exit 1; fi
-cat "$TEST_GH_ROOT/index-fixture"
-"#,
-        );
         repo
     }
 
@@ -1059,20 +1024,15 @@ fn interactive_wt_resolves_config_before_selection_and_cli_age_wins() {
 }
 
 #[test]
-fn force_worktree_overrides_only_agent_uncertainty() {
-    for case in ["individual", "bulk", "active", "dirty"] {
+fn force_worktree_preserves_git_protections_and_selection() {
+    for case in ["individual", "bulk", "locked", "dirty"] {
         let repo = Repo::wt();
         let (tip, merged, tree) = repo.topic("topic", Some("merge"));
         repo.pr(&tip, "topic", &merged, old_time());
         let (other_tip, other_merged, other) = repo.topic("other", Some("merge"));
         repo.pr(&other_tip, "other", &other_merged, old_time());
-        fs::create_dir(repo.root.join(".codex")).unwrap();
-        if case == "active" {
-            fs::write(
-                repo.root.join("cwd-fixture"),
-                tree.as_os_str().as_encoded_bytes(),
-            )
-            .unwrap();
+        if case == "locked" {
+            repo.git(&["worktree", "lock", tree.to_str().unwrap()]);
         }
         if case == "dirty" {
             fs::write(tree.join("private"), "SECRET").unwrap();
@@ -1082,13 +1042,13 @@ fn force_worktree_overrides_only_agent_uncertainty() {
             args.push(tree.to_str().unwrap());
         }
         let preview = repo.wt_cli().args(&args).arg("--dry-run").output().unwrap();
-        if matches!(case, "active" | "dirty") {
+        if matches!(case, "locked" | "dirty") {
             assert!(!preview.status.success(), "{}", text(&preview.stdout));
             assert!(tree.exists());
             continue;
         }
         assert_success(&preview);
-        assert!(text(&preview.stdout).contains("incomplete_coverage"));
+        assert!(text(&preview.stdout).contains("Would delete worktree."));
         assert!(tree.exists() && other.exists());
         assert_success(&repo.wt_cli().args(&args).output().unwrap());
         assert!(!tree.exists());

@@ -28,7 +28,7 @@ Options:
   -h, --hours <hours>  Wait this many hours after merge or later activity
   --format text|json  Select output format (default: text)
   --interactive       Select individual candidates in a terminal
-  --force [PATH]      Override unknown agent usage and force stale registrations; optional exact path
+  --force [PATH]      Select eligible worktrees and force stale registrations; optional exact path
   --dry-run           Preview existing worktrees and stale registrations
   --existing-only     Restrict preview/execution to existing worktrees
   --allow-squash-history-loss  Explicitly permit verified squash history loss for stale registrations
@@ -45,6 +45,7 @@ Options:
 Live cleanup requires a GitHub origin and authenticated GitHub CLI (gh).
 Uses PR merge time, verifies inclusion with Git, and keeps branches.
 Protects main/current/locked worktrees and worktrees with local files or changes.
+Running Codex sessions are not checked. Use git worktree lock <path> to protect worktrees.
 Automatic cleanup runs by default; use --dry-run to preview. Both scopes are the default.
 Use --existing-only for live worktrees only. Interactive remains existing-only; force optionally selects one path.
 Force uses the configured or explicit age, defaulting to no wait.
@@ -533,40 +534,6 @@ struct WorktreeInspection {
     cutoff: Option<SystemTime>,
 }
 
-fn protect_with_agents(tree: &Worktree, decision: &mut Decision) -> bool {
-    use giclean::agents::{AgentState, Protection, codex::CodexDetector};
-
-    let inspection = giclean::agents::inspect(&tree.path, &[&CodexDetector]);
-    let reason = match inspection.protection() {
-        Protection::Clear => {
-            decision.detail = Some("codex: no_reference".into());
-            return false;
-        }
-        Protection::Active => ReasonCode::AgentActive,
-        Protection::Unknown => ReasonCode::AgentUnknown,
-    };
-    decision.revise(reason);
-    // Only fixed provider/state/failure codes; never paths or raw OS errors.
-    decision.detail = Some(
-        inspection
-            .observations()
-            .iter()
-            .map(|observation| {
-                let state = match observation.result {
-                    Ok(AgentState::Active) => "active",
-                    Ok(AgentState::Historical) => "historical",
-                    Ok(AgentState::Unknown) => "unknown",
-                    Ok(AgentState::NoReference) => "no_reference",
-                    Err(failure) => failure.as_str(),
-                };
-                format!("{}: {state}", observation.agent)
-            })
-            .collect::<Vec<_>>()
-            .join(", "),
-    );
-    true
-}
-
 fn append_detail(decision: &mut Decision, detail: String) {
     if let Some(previous) = &mut decision.detail {
         previous.push_str("; ");
@@ -603,7 +570,7 @@ fn inspect_worktrees(
                     Err(_) => ReasonCode::PathUnavailable,
                 }
             };
-            let mut decision = Decision::new(
+            let decision = Decision::new(
                 Target::Worktree {
                     path: tree.path.clone(),
                     branch: tree.branch.clone(),
@@ -611,9 +578,6 @@ fn inspect_worktrees(
                 },
                 reason,
             );
-            if reason == ReasonCode::NotInspected {
-                protect_with_agents(&tree, &mut decision);
-            }
             (tree, decision)
         })
         .collect();
@@ -655,9 +619,9 @@ fn inspect_worktrees(
         );
         match result {
             Ok(reason) => {
-                let agent_detail = decision.detail.take();
+                let detail = decision.detail.take();
                 decision.revise(reason);
-                decision.detail = agent_detail;
+                decision.detail = detail;
             }
             Err(error) => {
                 decision.inspection_failed(error.clone());
@@ -955,14 +919,6 @@ pub(super) fn execute(
                 decision.inspection_failed(error.clone());
                 return Err(error);
             }
-        }
-        let ignored_detail = decision.detail.take();
-        if protect_with_agents(tree, decision) {
-            record_outcome(&mut report.results, &decision.target, Outcome::Skipped);
-            continue;
-        }
-        if let Some(detail) = ignored_detail {
-            append_detail(decision, detail);
         }
         if let Err((path, denial)) = ignored::recheck_copies(&tree.path, main, &matches) {
             decision.revise(ReasonCode::LocalChanges);
