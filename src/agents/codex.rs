@@ -35,7 +35,10 @@ impl AgentDetector for CodexDetector {
                 if contains(&root, &cwd)? {
                     return Ok(None);
                 }
-                if contains(&cwd, &root)? {
+                // A filesystem-root cwd provides no workspace scope (e.g.
+                // Desktop helpers and the app server). Keep the process in
+                // the census and require the same thread-index observation.
+                if cwd.parent().is_some() && contains(&cwd, &root)? {
                     return Err(DetectionFailure::IncompleteCoverage);
                 }
                 Ok(Some(cwd))

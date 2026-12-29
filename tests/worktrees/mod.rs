@@ -74,8 +74,12 @@ if [ -f "$TEST_GH_ROOT/ps-fixture" ]; then cat "$TEST_GH_ROOT/ps-fixture"; else 
             r#"#!/bin/sh
 set -eu
 if [ -f "$TEST_GH_ROOT/lsof-failed" ]; then exit 1; fi
-if [ -f "$TEST_GH_ROOT/cwd-fixture" ]; then cwd=$(cat "$TEST_GH_ROOT/cwd-fixture"); else cwd="$TEST_GH_ROOT/work"; fi
-printf 'p1\000\nfcwd\000n%s\000\n' "$cwd"
+pid=$3
+if [ -f "$TEST_GH_ROOT/cwd-fixture-$pid" ]; then cwd=$(cat "$TEST_GH_ROOT/cwd-fixture-$pid")
+elif [ "$pid" = 1 ]; then cwd=$(cat "$TEST_GH_ROOT/cwd-fixture")
+else exit 1
+fi
+printf 'p%s\000\nfcwd\000n%s\000\n' "$pid" "$cwd"
 "#,
         );
         fs::write(
