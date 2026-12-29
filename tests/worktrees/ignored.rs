@@ -565,6 +565,37 @@ fn malformed_default_config_fails_closed_and_help_remains_available() {
 }
 
 #[test]
+fn batch_ignored_policy_without_config_keeps_explicit_permissions() {
+    let (repo, tree) = fixture();
+    let args = [
+        "--no-config",
+        "batch",
+        "wt",
+        "-d",
+        "3",
+        "--use-ignored-policy",
+    ];
+    let preview = checked(repo.wt_cli().args(args).arg("--dry-run").arg(&repo.work));
+    assert!(!text(&preview.stdout).contains("candidate:"));
+    assert!(tree.exists());
+    let preview = checked(
+        repo.wt_cli()
+            .args(args)
+            .args(["--allow-ignored", "cache/generated", "--dry-run"])
+            .arg(&repo.work),
+    );
+    assert!(text(&preview.stdout).contains("candidate:"));
+    assert!(tree.exists());
+    checked(
+        repo.wt_cli()
+            .args(args)
+            .args(["--allow-ignored", "cache/generated"])
+            .arg(&repo.work),
+    );
+    assert!(!tree.exists());
+}
+
+#[test]
 fn batch_ignored_policy_requires_opt_in_and_preserves_same_as_main() {
     for identical in [true, false] {
         let (repo, tree, config) = copy_fixture();

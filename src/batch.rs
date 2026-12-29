@@ -181,7 +181,9 @@ fn parse(args: &[OsString], policy: &crate::worktrees::IgnoredPolicy) -> Result<
             excludes,
         },
         cleanup,
-        ignored_snapshot: use_policy.then(|| policy.snapshot()),
+        ignored_snapshot: use_policy
+            .then(|| policy.snapshot())
+            .filter(|snapshot| !snapshot.is_empty()),
         json,
         dry_run,
     })
