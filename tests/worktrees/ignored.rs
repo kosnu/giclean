@@ -47,7 +47,6 @@ fn explicit_ignored_paths_preserve_other_safety_checks() {
         "empty-sibling",
         "locked",
         "recent",
-        "codex",
     ] {
         let (repo, tree) = fixture();
         match case {
@@ -72,9 +71,6 @@ fn explicit_ignored_paths_preserve_other_safety_checks() {
                 repo.git(&["worktree", "lock", tree.to_str().unwrap()]);
             }
             "recent" => {}
-            "codex" => {
-                fs::create_dir(repo.root.join("codex-present")).unwrap();
-            }
             _ => unreachable!(),
         }
         repo.age_tree(&tree);
@@ -82,9 +78,6 @@ fn explicit_ignored_paths_preserve_other_safety_checks() {
             set_time(&tree.join("cache/generated/output"), SystemTime::now());
         }
         let mut command = repo.wt_cli();
-        if case == "codex" {
-            command.env("CODEX_HOME", repo.root.join("codex-present"));
-        }
         let output = checked(command.args([
             "wt",
             "--existing-only",
@@ -382,38 +375,6 @@ fn malformed_or_missing_policy_fails_before_deletion() {
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert!(tree.exists());
-}
-
-#[test]
-fn policy_rechecks_copy_after_final_agent_observation() {
-    let (repo, tree, file) = copy_fixture();
-    // The merge lookup occurs after initial local inspection. Observe a clear
-    // agent census, but change the primary copy during that final observation.
-    let home = repo.root.join("codex-present");
-    fs::create_dir(&home).unwrap();
-    executable(
-        &repo.root.join("bin/ps"),
-        &format!(
-            r#"#!/bin/sh
-set -eu
-if [ -s "$TEST_GH_ROOT/gh-calls" ]; then printf 'changed' > {}/.env; fi
-printf '2 ps\n'
-"#,
-            quote(&repo.work)
-        ),
-    );
-    let output = checked(
-        repo.wt_cli()
-            .env("CODEX_HOME", &home)
-            .arg("--config")
-            .arg(&file)
-            .args(["wt", "--existing-only", "-d", "3"])
-            .arg("--explain"),
-    );
-    let out = text(&output.stdout);
-    assert!(tree.exists(), "{out}");
-    assert!(out.contains("different_from_main"), "{out}");
-    assert_eq!(fs::read(repo.work.join(".env")).unwrap(), b"changed");
 }
 
 #[test]
@@ -794,28 +755,56 @@ fn repository_gitignore_automation_retains_exclusions_and_other_local_files() {
 }
 
 #[test]
-fn repository_gitignore_rechecks_new_excluded_content_after_agent_observation() {
-    let (repo, tree, config) = repository_ignore_fixture();
-    let home = repo.root.join("codex-present");
-    fs::create_dir(&home).unwrap();
-    executable(
-        &repo.root.join("bin/ps"),
-        &format!(
-            "#!/bin/sh\nset -eu\nif [ -s \"$TEST_GH_ROOT/gh-calls\" ]; then printf keep > {}/cache/secret; fi\nprintf '2 ps\\n'\n",
-            quote(&tree)
-        ),
-    );
-    let result = checked(
-        repo.wt_cli()
-            .env("CODEX_HOME", home)
-            .arg("--config")
+fn repository_gitignore_rechecks_new_excluded_content_at_removal_boundary() {
+    for force in [false, true] {
+        let (repo, tree, config) = repository_ignore_fixture();
+        // After the final ordinary ignored-policy check, introduce excluded
+        // content before the activity check, with old mtimes. Only the final
+        // automatic-permission reinspection should catch this change.
+        let count = if force { 3 } else { 2 };
+        repo.git_wrapper(&format!(
+            r#"for arg do
+if [ "$arg" = "check-ignore" ]; then
+    n=0
+    if [ -f "$TEST_GH_ROOT/check-count" ]; then n=$(cat "$TEST_GH_ROOT/check-count"); fi
+    printf '%s' "$((n+1))" > "$TEST_GH_ROOT/check-count"
+fi
+if [ "$arg" = "--absolute-git-dir" ] && [ -f "$TEST_GH_ROOT/check-count" ] && [ "$(cat "$TEST_GH_ROOT/check-count")" = "{}" ] && [ ! -f "$TEST_GH_ROOT/inserted" ]; then
+    printf keep > {}/cache/secret
+    touch -t 200001010000 {}/cache/secret {}/cache
+    touch "$TEST_GH_ROOT/inserted"
+fi
+done"#,
+            count,
+            quote(&tree),
+            quote(&tree),
+            quote(&tree),
+        ));
+        let mut cmd = repo.wt_cli();
+        cmd.arg("--config")
             .arg(&config)
-            .args(["wt", "--existing-only", "-d", "3", "--explain"]),
-    );
-    assert!(tree.exists());
-    assert!(
-        text(&result.stdout).contains("excluded_from_gitignore"),
-        "{}",
-        text(&result.stdout)
-    );
+            .args(["wt", "--existing-only", "-d", "3", "--explain"]);
+        if force {
+            cmd.arg("--force").arg(&tree);
+        }
+        let result = cmd.output().unwrap();
+        assert!(repo.root.join("inserted").exists());
+        assert!(tree.exists());
+        assert_eq!(fs::read(tree.join("cache/secret")).unwrap(), b"keep");
+        if force {
+            assert!(!result.status.success());
+            assert!(
+                text(&result.stderr).contains("ignored files or activity changed"),
+                "{}",
+                text(&result.stderr)
+            );
+        } else {
+            assert_success(&result);
+            assert!(
+                text(&result.stdout).contains("excluded_from_gitignore"),
+                "{}",
+                text(&result.stdout)
+            );
+        }
+    }
 }

@@ -30,9 +30,9 @@ giclean wt -h 12 --dry-run            # 待機時間を12時間に指定
 - `main` / `master` / `production` / 既定ブランチ。detached HEAD は既定で残します。
 - 未コミット変更、未追跡ファイル、ignored ファイルがあるもの。
 - `assume-unchanged` / `skip-worktree` が設定されたファイル、進行中の Git 操作やロックがあるもの。
-- 更新時刻が未来のもの、検査中に状態が変わったもの、エージェントの利用状況を安全に確認できないもの。
+- 更新時刻が未来のもの、検査中に状態が変わったもの。
 
-[Codex の利用状況](../agents/codex.md)も worktree 単位で検査します。
+**Codex 等で利用中でも、他の削除条件を満たす worktree は削除され得ます。** プロセスやセッション履歴は確認しません。残したい worktree は `git worktree lock <path>` で明示的に保護してください。
 
 読み取りだけの利用や未保存の編集は更新として検出できません。別プロセスが使用・書き込み中の worktree では実行しないでください。確実に残すには `git worktree lock` を使います。
 
@@ -46,7 +46,7 @@ giclean wt -h 12 --dry-run            # 待機時間を12時間に指定
 | `--allow-squash-history-loss` | 消失登録のみに適用する[明示許可](wt-prune.md#squash-で取り込まれた消失登録を整理する) |
 | `--explain` | 候補・保持の理由、確認できた時刻、実行結果を表示。単独では削除を止めない |
 | `--interactive` | 端末上で番号をスペース区切りで選択。空入力・`q`・EOF・確認の拒否でキャンセル |
-| `--force [PATH]` | エージェント利用状況の不明と消失登録の履歴損失を許可。パス指定で一件に限定 |
+| `--force [PATH]` | 実体の候補を選択、消失登録の履歴損失を許可。パス指定で一件に限定 |
 | `--include-detached` | 対応 PR の先端またはマージ結果と HEAD が完全一致する detached worktree も検査 |
 | `--no-include-detached` | 設定の `include-detached` を今回だけ無効化 |
 | `--allow-ignored <path>` | 削除してよい ignored ファイルの worktree 相対パス。繰り返し指定可能 |
@@ -65,9 +65,9 @@ giclean wt -d 3 --force /path/to/worktree
 giclean wt --force
 ```
 
-先端・ブランチ・最新 origin との差分、エージェント観測状態、削除範囲を表示します。確認なしで対象を削除します。待機時間は指定または設定の値を使用し、どちらもなければ待機しません。
+先端・ブランチ・最新 origin との差分、削除範囲を表示します。確認なしで対象を削除します。待機時間は指定または設定の値を使用し、どちらもなければ待機しません。
 
-- 実体で解除できるのはエージェントの判定不明だけ。消失登録は [force prune](wt-prune.md#強制削除) と同じ条件。利用中の参照や他の Git・PR・待機期間・ローカル変更の保護は維持します。
+- 実体では Git・PR・待機期間・ローカル変更・ロックの条件を維持します。消失登録は [force prune](wt-prune.md#強制削除) と同じ条件。
 - 削除前に再照合し、状態変化で中止。ディレクトリと登録（許可済み ignored を含む）が消え、ブランチは残ります。
 - `--interactive`・batch・`--allow-squash-history-loss` と併用不可。
 

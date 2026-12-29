@@ -41,7 +41,7 @@ python3 scripts/check_performance.py --baseline /path/to/before/giclean --candid
 結合テストは一時リポジトリと bare origin を使用します。Git のグローバル設定を隔離し、実リポジトリ・外部ネットワーク・実セッションには触れません。wt の GitHub API 境界はテスト用 gh、SSH はローカル upload-pack で検証します。主な対象:
 
 - br: 取り込み判定、保護条件、SHA-1 / SHA-256、履歴・差分・バッチ境界、削除直前の競合と部分失敗。
-- wt / wt prune: PR と活動時刻、変更・ignored・操作途中・エージェント保護、登録と履歴損失の判定。
+- wt / wt prune: PR と活動時刻、変更・ignored・操作途中、登録と履歴損失の判定。
 - repos / batch: 探索範囲、重複排除、bare・linked・入れ子、symlink、パスとエラーの隔離。
 - Git / SSH: 起動・照会回数、明示設定、ソケット安全性、プロトコル、PTY 進捗と認証入力。
 

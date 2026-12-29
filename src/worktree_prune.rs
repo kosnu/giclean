@@ -31,6 +31,7 @@ Deprecated alias: giclean wt-prune (warns on stderr).
 Requires a positive age (CLI or config), except --force defaults to no wait. Cleanup runs by default; use --dry-run to preview. Does not delete worktree directories,
 branches, directly delete commit objects, fetch, or archive unreachable commits. Git's prunable signal
 is required. Age is the latest modification of registration metadata, not PR age.
+Running Codex sessions are not checked. Use git worktree lock <path> to protect worktrees.
 By default, safe stale registrations are selected independently; retained
 registrations and their reasons are reported. --all-or-nothing restores the
 previous all-or-nothing behavior. Structural uncertainty
@@ -542,19 +543,6 @@ fn selective_prune(
         for (name, target) in &initial.targets {
             verify_remaining(initial, age, allow_squash, force)?;
             verify_isolated(initial, name, target, &quarantine, quarantine_identity)?;
-            if force
-                && giclean::agents::inspect(
-                    &target.workpath,
-                    &[&giclean::agents::codex::CodexDetector],
-                )
-                .protection()
-                    == giclean::agents::Protection::Active
-            {
-                return Err("active agent reference; isolated registration retained".into());
-            }
-            if force {
-                verify_isolated(initial, name, target, &quarantine, quarantine_identity)?;
-            }
             fs::remove_dir_all(quarantine.join(name)).map_err(|e| e.to_string())?;
             removed_names.insert(name.clone());
             confirmed.insert(name.clone());

@@ -566,7 +566,7 @@ pub(super) fn inspect(
 }
 
 // Same-as-main copies are re-read once more immediately before reporting a
-// candidate or invoking Git removal, after the agent and activity checks.
+// candidate or invoking Git removal, after the activity checks.
 pub(super) fn recheck_copies(
     root: &Path,
     main: &Path,
