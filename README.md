@@ -1,14 +1,18 @@
 # giclean
 
-マージ済みのローカルブランチや使い終わった Git worktree を整理する CLI。
+日本語 | [English](README.en.md)
+
+マージ済みのローカルブランチと不要な Git worktree を整理します。
 
 ## インストール
 
-macOS / Linux（x86_64・ARM64）、Git 2.47 以降に対応。Linux は glibc 2.39 以降が必要です。
+対応環境は macOS・Linux（x86_64、ARM64）、Git 2.47 以降です。Linux は glibc 2.39 以降が必要です。
 
-[GitHub Releases](https://github.com/kosnu/giclean/releases) から環境に合うバイナリをダウンロードし、`SHA256SUMS` で検証し、展開した `giclean` を PATH に配置します。更新時も同様です。
+1. [GitHub Releases](https://github.com/kosnu/giclean/releases) から環境に合うアーカイブと `SHA256SUMS` をダウンロードします。
+2. `SHA256SUMS` でアーカイブを検証します。
+3. 展開した `giclean` を `PATH` 上に置きます。
 
-ソースからのインストール・更新：
+ソースからは次の手順でインストール・更新します。
 
 ```sh
 rustup toolchain install
@@ -17,7 +21,12 @@ make install
 
 ## 使い方
 
-**削除コマンドは指定なしで実行します。`--dry-run` を付けると削除せず確認できます。**
+**整理コマンドは既定で削除を実行します。**
+
+1. リポジトリ内で `giclean br --dry-run --explain` を実行し、候補と保持理由を確認します。
+2. 全候補を削除するには、`giclean br` を実行します。
+
+**利用中でも worktree は削除される場合があります。** Codex などのプロセスやセッション履歴は確認しません。残す worktree は `git worktree lock <path>` で保護してください。
 
 | コマンド | 用途 |
 | --- | --- |
@@ -25,13 +34,14 @@ make install
 | [`giclean wt -d 3`](docs/commands/wt.md) | worktree と消失登録を整理 |
 | [`giclean wt prune -d 3`](docs/commands/wt-prune.md) | 消失登録だけを整理 |
 | [`giclean repos ~/dev`](docs/commands/batch.md#リポジトリの探索) | リポジトリを探索（削除なし） |
-| [`giclean batch br --dry-run ~/dev`](docs/commands/batch.md) | 複数リポジトリのブランチ整理を確認 |
+| [`giclean batch br --dry-run ~/dev`](docs/commands/batch.md) | 複数リポジトリのブランチ候補を確認 |
 | [`giclean batch wt -d 3 --dry-run ~/dev`](docs/commands/batch.md) | 複数リポジトリの worktree 整理を確認 |
 
-`wt` の実体を整理するには github.com の origin と認証済みの [GitHub CLI (`gh`)](https://cli.github.com/) が必要です。未取り込みの変更や使用中の対象は保持します。自動 fetch は行いません。
+実体のある worktree の整理には github.com の `origin` と認証済みの [GitHub CLI（`gh`）](https://cli.github.com/) が必要です。自動 fetch は行いません。
 
 ## ドキュメント
 
 - [設定ファイル](docs/configuration.md)
 - [JSON 出力](docs/json-output.md) ・ [実行履歴](docs/audit-history.md)
-- [開発・検証](CONTRIBUTING.md) ・ [設計](docs/design.md)
+- [開発・検証](CONTRIBUTING.md) ・ [設計](docs/design.md) ・ [速度検証](docs/performance.md)
+- [Claude Code の調査](docs/agents/claude-code.md)
